@@ -169,7 +169,7 @@ impl Game {
         let mut ships = std::mem::take(&mut self.ships);
         for ship in &mut ships {
             let beam_before = ship.beam();
-            ship.step();
+            ship.step(self.hero.joints[NECK]);
             if !alive {
                 continue;
             }
@@ -192,19 +192,17 @@ impl Game {
                 Some(Beam::Laser) => {
                     let reach = ship.beam_reach();
                     let struck = (0..self.hero.joints.len()).find(|&i| {
-                        let j = self.hero.joints[i];
-                        (j.x - ship.at.x).abs() < reach && j.y > ship.at.y
+                        ship.beam_offset(self.hero.joints[i]).is_some_and(|off| off.abs() < reach)
                     });
                     if let Some(joint) = struck {
-                        let side = if hero.x < ship.at.x { -1.0 } else { 1.0 };
-                        self.hurt(20, joint, v(side * 5.0, 2.0));
+                        self.hurt(20, joint, Vec2::from_angle(ship.aim) * 5.0);
                     }
                 }
                 Some(Beam::Tractor) => {
                     // Lifts every limb in the beam, and so drags the hero along.
                     for i in 0..self.hero.joints.len() {
                         let j = self.hero.joints[i];
-                        if (j.x - ship.at.x).abs() < ship.beam_reach() && j.y > ship.at.y {
+                        if ship.beam_offset(j).is_some_and(|off| off.abs() < ship.beam_reach()) {
                             self.hero.kick(i, v(0.0, -0.45));
                             self.hero.velocity.y -= 0.045;
                         }
@@ -335,7 +333,7 @@ mod tests {
             }
         }
         for s in g.ships.iter().filter(|_| dodge) {
-            let off = me.x - s.at.x;
+            let Some(off) = s.beam_offset(me) else { continue };
             if matches!(s.beam(), Some(Beam::Laser | Beam::LaserWarning)) && off.abs() < s.beam_reach() + 40.0 {
                 dx = if off > 0.0 { 1.0 } else { -1.0 };
             }
@@ -397,7 +395,7 @@ mod tests {
             for mut ship in aliens::spawn(wave) {
                 let (mut shots, mut beamed) = (Vec::new(), false);
                 for _ in 0..1200 {
-                    ship.step();
+                    ship.step(v(320.0, 380.0));
                     ship.fire(v(320.0, 380.0), 0, &mut shots);
                     beamed |= ship.beam().is_some();
                 }
@@ -405,6 +403,29 @@ mod tests {
                 assert!((0.0..=W).contains(&ship.at.x) && ship.at.y > 0.0, "{:?} left the screen", ship.kind);
             }
         }
+    }
+
+    #[test]
+    fn lancer_aims_at_the_hero_then_freezes_until_it_has_fired() {
+        let mut ship = aliens::spawn(4).into_iter().find(|s| s.kind == Kind::Lancer).unwrap();
+        let hero = v(80.0, 400.0);
+        while ship.beam().is_none() {
+            ship.step(hero);
+        }
+        assert!(ship.beam_offset(hero).unwrap().abs() < 15.0, "aimed at the hero");
+        let (at, aim) = (ship.at, ship.aim);
+        let mut fired = false;
+        // The hero runs away, but the ship has already chosen.
+        while ship.beam().is_some() {
+            assert_eq!((ship.at, ship.aim), (at, aim));
+            fired |= ship.beam() == Some(Beam::Laser);
+            ship.step(v(600.0, 300.0));
+        }
+        assert!(fired);
+        for _ in 0..60 {
+            ship.step(v(600.0, 300.0));
+        }
+        assert!(ship.aim < aim - 0.3 && ship.at != at, "moves and aims again");
     }
 
     #[test]

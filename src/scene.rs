@@ -91,10 +91,10 @@ fn beam(c: &mut Canvas, s: &Ship, frame: u32) {
     let (middle, height) = ((top + FLOOR) / 2.0, (FLOOR - top).max(0.0));
     let width = s.beam_reach() * 2.0;
     match s.beam() {
-        Some(Beam::LaserWarning) if (frame / 4).is_multiple_of(2) => c.rect(x, middle, 2.0, height, 0xff5050),
+        Some(Beam::LaserWarning) if (frame / 4).is_multiple_of(2) => c.beam(s.at, s.beam_end(), 2.0, 0xff5050),
         Some(Beam::Laser) => {
-            c.rect(x, middle, width, height, 0xd02840);
-            c.rect(x, middle, width * 0.5, height, 0xffd0d0);
+            c.beam(s.at, s.beam_end(), width, 0xd02840);
+            c.beam(s.at, s.beam_end(), width * 0.5, 0xffd0d0);
         }
         Some(Beam::Tractor) => {
             for i in 0..12 {
@@ -133,8 +133,12 @@ fn ship(c: &mut Canvas, s: &Ship) {
             line(p(0.0, 6.0), p(0.0, 10.0), 12.0, 0x20281a);
         }
         Kind::Lancer => {
+            // Drawn pointing along its aim.
+            let ahead = Vec2::from_angle(s.aim);
+            let p = |x: f32, y: f32| s.at + ahead * y + v(ahead.y, -ahead.x) * x;
             line(p(0.0, -18.0), p(0.0, 18.0), 9.0, 0xe04858);
-            line(p(-18.0, -6.0), p(18.0, -6.0), 6.0, 0x98283c);
+            line(p(-18.0, -10.0), p(0.0, -2.0), 6.0, 0x98283c);
+            line(p(18.0, -10.0), p(0.0, -2.0), 6.0, 0x98283c);
             line(p(0.0, 14.0), p(0.0, 20.0), 4.0, 0xffd0d0);
         }
         Kind::Hive => {

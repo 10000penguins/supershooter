@@ -66,6 +66,25 @@ impl Canvas {
         }
     }
 
+    /// Long straight strip with hard edges and square ends. Much cheaper than
+    /// `line` for something that crosses the whole screen.
+    pub fn beam(&mut self, a: Vec2, b: Vec2, width: f32, color: u32) {
+        let d = (b - a).unit();
+        let length = (b - a).len();
+        for row in 0..HEIGHT {
+            let y = row as f32 + 0.5 - a.y;
+            // Both conditions are linear in x, so each gives a range of x:
+            // 0 <= x*d.x + y*d.y <= length, and |x*d.y - y*d.x| <= width/2.
+            let along = solve(d.x, y * d.y, 0.0, length);
+            let across = solve(d.y, -y * d.x, -width / 2.0, width / 2.0);
+            let left = (along.0.max(across.0) + a.x).round().clamp(0.0, W) as usize;
+            let right = (along.1.min(across.1) + a.x).round().clamp(0.0, W) as usize;
+            if left < right {
+                self.pixels[row * WIDTH..][left..right].fill(color);
+            }
+        }
+    }
+
     /// Text (A-Z, 0-9) in a 3x5 pixel font enlarged `scale` times. `align` says
     /// which part of the text is at `x`: 0.0 left, 0.5 middle, 1.0 right.
     pub fn text(&mut self, text: &str, x: f32, top: f32, scale: f32, align: f32, color: u32) {
@@ -90,6 +109,15 @@ impl Canvas {
         }
         std::fs::write(path, out)
     }
+}
+
+/// Range of x for which `low <= x * k + c <= high`.
+fn solve(k: f32, c: f32, low: f32, high: f32) -> (f32, f32) {
+    if k.abs() < 1e-5 {
+        return if (low..=high).contains(&c) { (-1e6, 1e6) } else { (1e6, -1e6) };
+    }
+    let (p, q) = ((low - c) / k, (high - c) / k);
+    (p.min(q), p.max(q))
 }
 
 /// Five rows of three pixels, each row an octal digit.
@@ -139,6 +167,20 @@ mod tests {
         assert_eq!(c.pixels[0], 0xff0000);
         assert_eq!(c.pixels[WIDTH * HEIGHT - 1], 0xff0000);
         assert_eq!(c.pixels[WIDTH * 200 + 300], 0);
+    }
+
+    #[test]
+    fn beam_covers_the_right_pixels_at_any_angle() {
+        let a = Vec2 { x: 320.0, y: 240.0 };
+        for step in 0..32 {
+            let b = a + Vec2::from_angle(step as f32 * std::f32::consts::TAU / 32.0) * 150.0;
+            let mut c = Canvas::new();
+            c.beam(a, b, 12.0, 1);
+            let area = c.pixels.iter().sum::<u32>() as f32;
+            assert!((area / (150.0 * 12.0) - 1.0).abs() < 0.05, "step {step}: {area}");
+            let middle = (a + b) * 0.5;
+            assert_eq!(c.pixels[middle.y as usize * WIDTH + middle.x as usize], 1);
+        }
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Alien ships, their weapons, and the list of waves.
 
-use crate::game::W;
+use crate::game::{FLOOR, W};
 use crate::vec2::{Vec2, v};
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Kind {
@@ -12,7 +12,7 @@ pub enum Kind {
     Fan,
     /// Falling bombs that burst into shrapnel.
     Bomber,
-    /// A telegraphed laser straight down.
+    /// Turns towards the hero, locks on, then fires a laser along that line.
     Lancer,
     /// Homing missiles, which can be shot down.
     Hive,
@@ -111,6 +111,8 @@ pub struct Ship {
     pub flash: u32,
     home: Vec2,
     sway: f32,
+    /// Direction the Lancer points in; the others always face down.
+    pub aim: f32,
 }
 
 impl Ship {
@@ -150,7 +152,22 @@ impl Ship {
         }
     }
 
-    pub fn step(&mut self) {
+    /// How far `p` is to the side of the beam's centre line (positive is right
+    /// for a beam pointing down), or `None` if `p` is behind the ship.
+    pub fn beam_offset(&self, p: Vec2) -> Option<f32> {
+        let direction = Vec2::from_angle(self.aim);
+        let d = p - self.at;
+        (d.dot(direction) > 0.0).then(|| d.dot(v(direction.y, -direction.x)))
+    }
+
+    /// Where the beam ends: at the floor, or well off the screen.
+    pub fn beam_end(&self) -> Vec2 {
+        let direction = Vec2::from_angle(self.aim);
+        let to_floor = if direction.y > 0.0 { (FLOOR - self.at.y) / direction.y } else { f32::MAX };
+        self.at + direction * to_floor.clamp(0.0, 900.0)
+    }
+
+    pub fn step(&mut self, target: Vec2) {
         self.age += 1;
         self.flash = self.flash.saturating_sub(1);
         if self.age < 0 {
@@ -159,9 +176,14 @@ impl Ship {
         // Hold still while beaming, so the warning is honest.
         if self.beam().is_none() || self.kind == Tractor {
             self.sway += if self.kind == Mothership { 0.01 } else { 0.02 };
+            // The fleet keeps creeping down.
+            self.home.y = (self.home.y + 0.04).min(230.0);
+            if self.kind == Lancer {
+                let off = (target - self.at).angle() - self.aim;
+                let off = (off + PI).rem_euclid(TAU) - PI;
+                self.aim += (off * 0.1).clamp(-0.05, 0.05);
+            }
         }
-        // The fleet keeps creeping down.
-        self.home.y = (self.home.y + 0.04).min(230.0);
         let entering = (1.0 - self.age as f32 / 80.0).max(0.0);
         let amplitude = if self.kind == Mothership { 150.0 } else { 34.0 };
         self.at = self.home
@@ -270,7 +292,7 @@ pub fn spawn(wave: u32) -> Vec<Ship> {
         };
         let hp = base + base * tier / 2;
         let at = v(-100.0, -100.0);
-        Ship { kind, at, hp, max_hp: hp, age: -(delay as i32) * 25, flash: 0, home, sway: delay as f32 }
+        Ship { kind, at, hp, max_hp: hp, age: -(delay as i32) * 25, flash: 0, home, sway: delay as f32, aim: FRAC_PI_2 }
     };
     let mut ships: Vec<Ship> = boss.map(|k| ship(k, v(W / 2.0, 85.0), 0)).into_iter().collect();
     let first_row = if boss.is_some() { 165.0 } else { 65.0 };

@@ -3,7 +3,7 @@
 A ragdoll shooter for the Anbernic RG40XX H on its **stock firmware**.
 You are a loose-jointed stick figure who fires from both arms without stopping.
 Shots go wherever your arms point, so moving about sprays them; brace to aim
-straight up. Fly down to the ground and you lie flat. Alien ships come in 15 waves, each kind with its own weapon and a
+straight up. Alien ships come in 15 waves, each kind with its own weapon and a
 mothership every fifth wave. Then the waves repeat, tougher.
 
 | Handheld | Keyboard | Action |
