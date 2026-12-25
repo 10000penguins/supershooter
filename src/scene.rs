@@ -59,30 +59,30 @@ fn hero(c: &mut Canvas, g: &Game) {
     let hurt = g.state == State::Playing && g.safe / 5 % 2 == 1;
     let color = if hurt { 0xff6a5a } else { SKIN };
     for (a, b, _) in BONES {
-        c.line(j[a], j[b], 4.0, color);
+        c.line(j[a], j[b], 3.5, color);
     }
     // Scarf ends trail behind the neck.
-    let trail = v(-g.hero.velocity.x * 2.2, 9.0 - g.hero.velocity.y * 1.5);
-    c.line(j[NECK], j[NECK] + trail + v(-3.0, 0.0), 4.0, 0x35c4b5);
-    c.line(j[NECK], j[NECK] + trail + v(4.0, 3.0), 3.0, 0x279488);
+    let trail = v(-g.hero.velocity.x * 2.2, 7.0 - g.hero.velocity.y * 1.2);
+    c.line(j[NECK], j[NECK] + trail + v(-2.0, 0.0), 3.0, 0x35c4b5);
+    c.line(j[NECK], j[NECK] + trail + v(3.0, 2.0), 2.5, 0x279488);
 
     let head = j[HEAD];
     c.circle(head.x, head.y, HEAD_RADIUS, color);
     // Goggles lie across the face, so they tilt with the head.
     let up = (head - j[NECK]).unit();
-    let side = v(-up.y, up.x) * 3.5;
+    let side = v(-up.y, up.x) * 2.8;
     if g.state == State::GameOver {
         for eye in [head + side, head - side] {
             c.line(eye + v(-2.0, -2.0), eye + v(2.0, 2.0), 1.5, SKY);
             c.line(eye + v(-2.0, 2.0), eye + v(2.0, -2.0), 1.5, SKY);
         }
     } else {
-        c.line(head + side, head - side, 6.0, 0x27405e);
-        c.circle(head.x + side.x, head.y + side.y, 2.0, 0x9be8ff);
-        c.circle(head.x - side.x, head.y - side.y, 2.0, 0x9be8ff);
+        c.line(head + side, head - side, 5.0, 0x27405e);
+        c.circle(head.x + side.x, head.y + side.y, 1.6, 0x9be8ff);
+        c.circle(head.x - side.x, head.y - side.y, 1.6, 0x9be8ff);
     }
     for hand in HANDS {
-        c.circle(j[hand].x, j[hand].y, 4.0, GLOVE);
+        c.circle(j[hand].x, j[hand].y, 3.5, GLOVE);
     }
 }
 

@@ -1,7 +1,8 @@
 //! Game rules only: no screen or input devices, so it can be tested anywhere.
 //! `Game::step` advances the world by exactly 1/60 s.
 
-use crate::aliens::{self, Beam, Ship, Shot, ShotKind};
+use crate::aliens::{self, Beam, Kind, Ship, Shot, ShotKind};
+use crate::audio::Sfx;
 use crate::ragdoll::{HANDS, NECK, Ragdoll};
 use crate::vec2::{Vec2, v};
 use std::f32::consts::TAU;
@@ -63,6 +64,8 @@ pub struct Game {
     pub bullets: Vec<Bullet>,
     pub sparks: Vec<Spark>,
     pub frame: u32,
+    /// Effects to play for the latest step.
+    pub sounds: Vec<Sfx>,
 }
 
 impl Game {
@@ -84,16 +87,19 @@ impl Game {
             bullets: Vec::new(),
             sparks: Vec::new(),
             frame: 0,
+            sounds: Vec::new(),
         }
     }
 
     pub fn step(&mut self, input: Input) {
+        self.sounds.clear();
         if input.start {
             match self.state {
                 State::Playing => self.state = State::Paused,
                 State::Paused => self.state = State::Playing,
                 State::GameOver => *self = Game::new(),
             }
+            self.sound(Sfx::Pause);
         }
         if self.state == State::Paused {
             return;
@@ -122,10 +128,17 @@ impl Game {
         self.sparks.retain(|s| s.life > 0);
     }
 
+    fn sound(&mut self, sfx: Sfx) {
+        if !self.sounds.contains(&sfx) {
+            self.sounds.push(sfx);
+        }
+    }
+
     fn shoot(&mut self) {
         if !self.frame.is_multiple_of(FIRE_INTERVAL) {
             return;
         }
+        self.sound(Sfx::Shoot);
         for (hand, (at, direction)) in HANDS.into_iter().zip(self.hero.muzzles()) {
             self.bullets.push(Bullet { at, velocity: direction * BULLET_SPEED });
             self.hero.kick(hand, direction * -1.2);
@@ -134,11 +147,15 @@ impl Game {
 
     fn advance_wave(&mut self) {
         if self.banner > 0 {
+            if self.banner == BANNER_FRAMES / 2 {
+                self.sound(Sfx::WaveStart);
+            }
             self.banner -= 1;
             if self.banner == 0 {
                 self.ships = aliens::spawn(self.wave);
             }
         } else if self.ships.is_empty() {
+            self.sound(Sfx::WaveClear);
             self.score += 100 * self.wave;
             self.wave += 1;
             self.banner = BANNER_FRAMES;
@@ -151,12 +168,26 @@ impl Game {
         let tier = aliens::tier(self.wave);
         let mut ships = std::mem::take(&mut self.ships);
         for ship in &mut ships {
+            let beam_before = ship.beam();
             ship.step();
             if !alive {
                 continue;
             }
+            if ship.beam() != beam_before {
+                match ship.beam() {
+                    Some(Beam::LaserWarning) => self.sound(Sfx::LaserWarning),
+                    Some(Beam::Laser) => self.sound(Sfx::Laser),
+                    Some(Beam::Tractor) => self.sound(Sfx::Tractor),
+                    None => {}
+                }
+            }
             let hero = self.hero.joints[NECK];
+            let shots_before = self.shots.len();
             ship.fire(hero, tier, &mut self.shots);
+            if let Some(shot) = self.shots.get(shots_before) {
+                let missile = shot.kind == ShotKind::Missile;
+                self.sound(if missile { Sfx::Missile } else { Sfx::AlienShot });
+            }
             match ship.beam() {
                 Some(Beam::Laser) => {
                     let reach = ship.beam_reach();
@@ -201,6 +232,7 @@ impl Game {
             }
             if s.kind != ShotKind::Bolt && (s.fuse == 0 || s.at.y > FLOOR) {
                 self.burst(s.at, 14, 0xffb060);
+                self.sound(Sfx::BombBurst);
                 if s.kind == ShotKind::Bomb {
                     aliens::burst(s.at, &mut shrapnel);
                 }
@@ -219,6 +251,7 @@ impl Game {
             if let Some(ship) = self.ships.iter_mut().find(|s| (s.at - b.at).len() < s.radius() + 3.0) {
                 ship.hp = ship.hp.saturating_sub(1);
                 ship.flash = 4;
+                self.sound(Sfx::Clink);
                 return false;
             }
             // Missiles can be shot down.
@@ -229,6 +262,7 @@ impl Game {
             if let Some(i) = missile {
                 let s = self.shots.swap_remove(i);
                 self.score += 20;
+                self.sound(Sfx::BombBurst);
                 self.burst(s.at, 8, 0xffb060);
                 return false;
             }
@@ -240,6 +274,7 @@ impl Game {
         ships.retain(|s| {
             if s.hp == 0 {
                 self.score += s.points();
+                self.sound(if s.kind == Kind::Mothership { Sfx::BossExplode } else { Sfx::Explode });
                 self.burst(s.at, s.radius() as u32, 0x7dffb0);
                 self.burst(s.at, s.radius() as u32, 0xffe08a);
             }
@@ -255,7 +290,9 @@ impl Game {
         self.health = self.health.saturating_sub(damage);
         self.safe = SAFE_FRAMES;
         self.hero.knock(joint, push);
+        self.sound(Sfx::Hurt);
         if self.health == 0 {
+            self.sound(Sfx::GameOver);
             self.state = State::GameOver;
             self.hero.knock(NECK, push + v(0.0, -4.0));
             self.burst(self.hero.joints[NECK], 24, 0xff6a5a);
@@ -279,7 +316,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aliens::{Kind, WAVES};
+    use crate::aliens::WAVES;
     use std::collections::HashSet;
 
     const START: Input = Input { dx: 0.0, dy: 0.0, brace: false, start: true };
@@ -324,13 +361,21 @@ mod tests {
 
     #[test]
     fn difficulty_is_sane() {
-        let mut g = Game::new();
-        while g.state == State::Playing && g.wave < 60 {
-            g.step(bot(&g, true));
+        // One bot's luck says little, so average over different brace rhythms.
+        const BOTS: u32 = 20;
+        let mut total = 0;
+        for i in 0..BOTS {
+            let mut g = Game::new();
+            while g.state == State::Playing && g.wave < 60 {
+                let brace = (g.frame / (30 + i * 7)).is_multiple_of(2);
+                g.step(Input { brace, ..bot(&g, true) });
+            }
+            assert!(g.wave < 60, "it should not be endless");
+            total += g.wave;
         }
-        println!("bot reached wave {} with {} points", g.wave, g.score);
-        assert!(g.wave >= 3, "a simple bot should survive the opening");
-        assert!(g.wave < 60, "it should not be endless");
+        let average = total as f32 / BOTS as f32;
+        println!("bots reach wave {average:.1} on average");
+        assert!((2.5..12.0).contains(&average), "bots reach wave {average} on average");
     }
 
     #[test]
@@ -386,6 +431,30 @@ mod tests {
             g.hero.joints[NECK].y
         };
         assert!(height(true) < height(false) - 15.0);
+    }
+
+    #[test]
+    fn every_sound_is_used() {
+        let mut heard = HashSet::new();
+        let mut listen = |g: &Game| heard.extend(g.sounds.iter().map(|&s| s as usize));
+        for wave in 1..=WAVES.len() as u32 {
+            let mut g = Game::at_wave(wave);
+            while g.wave == wave {
+                g.health = MAX_HEALTH;
+                g.step(bot(&g, false));
+                listen(&g);
+            }
+        }
+        let mut g = Game::at_wave(2);
+        while g.state == State::Playing {
+            g.step(Input::default());
+            listen(&g);
+        }
+        g.step(START);
+        listen(&g);
+        for sfx in crate::audio::ALL {
+            assert!(heard.contains(&(sfx as usize)), "{sfx:?} is never played");
+        }
     }
 
     #[test]

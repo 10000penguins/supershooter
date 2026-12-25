@@ -1,4 +1,5 @@
 mod aliens;
+mod audio;
 mod canvas;
 mod game;
 #[cfg(any(target_arch = "aarch64", all(test, target_os = "linux")))]
@@ -16,6 +17,7 @@ use desktop::Platform;
 #[cfg(target_arch = "aarch64")]
 use handheld::Platform;
 
+use audio::Audio;
 use canvas::Canvas;
 use game::{Game, Input};
 use scene::draw;
@@ -33,12 +35,14 @@ fn main() -> Result<(), String> {
             (Ok(wave), Ok(frames)) => screenshot(path, wave, frames),
             _ => Err("WAVE and FRAMES must be numbers".into()),
         },
-        _ => Err("usage: supershooter [--screenshot FILE.ppm [WAVE FRAMES]]".into()),
+        ["--sounds"] => sounds(),
+        _ => Err("usage: supershooter [--screenshot FILE.ppm [WAVE FRAMES] | --sounds]".into()),
     }
 }
 
 fn play() -> Result<(), String> {
     let mut platform = Platform::new()?;
+    let audio = Audio::new();
     let mut canvas = Canvas::new();
     let mut game = Game::new();
     let mut start_was_down = false;
@@ -54,6 +58,9 @@ fn play() -> Result<(), String> {
         let start = c.start && !start_was_down;
         start_was_down = c.start;
         game.step(Input { dx: c.dx, dy: c.dy, brace: c.brace, start });
+        for &sfx in &game.sounds {
+            audio.play(sfx);
+        }
 
         draw(&mut canvas, &game);
         platform.present(&canvas)?;
@@ -66,6 +73,18 @@ fn play() -> Result<(), String> {
         }
         frame_start = Instant::now();
     }
+}
+
+/// Plays every effect in turn.
+fn sounds() -> Result<(), String> {
+    let audio = Audio::new();
+    std::thread::sleep(Duration::from_millis(300));
+    for sfx in audio::ALL {
+        println!("{sfx:?}");
+        audio.play(sfx);
+        std::thread::sleep(Duration::from_millis(1300));
+    }
+    Ok(())
 }
 
 /// Plays `frames` frames of a wave, weaving from side to side.

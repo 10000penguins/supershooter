@@ -14,10 +14,10 @@ const FEET: [usize; 2] = [9, 10];
 const JOINTS: usize = 11;
 
 // Body proportions in pixels. Everything else follows from these.
-const NECK_LEN: f32 = 12.0;
-const TORSO: f32 = 19.0;
-const ARM: f32 = 12.0; // upper arm; the forearm is the same
-const LEG: f32 = 12.0; // thigh; the shin is the same
+const NECK_LEN: f32 = 9.0;
+const TORSO: f32 = 14.0;
+const ARM: f32 = 9.5; // upper arm; the forearm is the same
+const LEG: f32 = 9.0; // thigh; the shin is the same
 
 /// (joint, joint, length)
 pub const BONES: [(usize, usize, f32); 10] = [
@@ -32,15 +32,15 @@ pub const BONES: [(usize, usize, f32); 10] = [
     (7, 9, LEG),
     (8, 10, LEG),
 ];
-pub const HEAD_RADIUS: f32 = 8.0;
-const LIMB_RADIUS: f32 = 2.5;
+pub const HEAD_RADIUS: f32 = 6.5;
+const LIMB_RADIUS: f32 = 2.0;
 
 const SPEED: f32 = 6.2;
 const BRACED_SPEED: f32 = 3.4;
 const GRAVITY: f32 = 0.25;
-/// Muscle strength of loose arms: lower is floppier, but below about 0.025
-/// they can no longer hold themselves up.
-const LOOSE: f32 = 0.035;
+/// Muscle strength of the arms when not bracing: lower is floppier, but below
+/// about 0.025 they can no longer hold themselves up.
+const LOOSE: f32 = 0.11;
 
 pub struct Ragdoll {
     pub joints: [Vec2; JOINTS],
@@ -48,24 +48,26 @@ pub struct Ragdoll {
     /// The point the neck hangs from; this is what the player steers.
     anchor: Vec2,
     pub velocity: Vec2,
+    /// Side (-1 or 1) the legs trail to, and stretch out to when lying down.
+    trailing: f32,
 }
 
 impl Ragdoll {
     pub fn new(at: Vec2) -> Self {
         let offsets = [
             v(0.0, -NECK_LEN), v(0.0, 0.0), v(0.0, TORSO),
-            v(-8.0, -9.0), v(8.0, -9.0), v(-10.0, -20.0), v(10.0, -20.0),
-            v(-4.0, TORSO + 11.0), v(4.0, TORSO + 11.0), v(-6.0, TORSO + 22.0), v(6.0, TORSO + 22.0),
+            v(-6.0, -7.0), v(6.0, -7.0), v(-7.0, -16.0), v(7.0, -16.0),
+            v(-3.0, TORSO + LEG), v(3.0, TORSO + LEG), v(-4.0, TORSO + LEG * 2.0), v(4.0, TORSO + LEG * 2.0),
         ];
         let joints = offsets.map(|o| at + o);
-        Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default() }
+        Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default(), trailing: 1.0 }
     }
 
     /// `steer` has length 0..=1. A limp ragdoll has no muscles and just falls.
     pub fn step(&mut self, steer: Vec2, braced: bool, limp: bool) {
         for i in 0..JOINTS {
             let arm = ELBOWS.contains(&i) || HANDS.contains(&i);
-            let drag = if limp { 0.99 } else if arm && braced { 0.6 } else { 0.975 };
+            let drag = if limp { 0.99 } else if arm && braced { 0.6 } else if arm { 0.93 } else { 0.975 };
             let motion = (self.joints[i] - self.previous[i]) * drag;
             self.previous[i] = self.joints[i];
             self.joints[i] += motion + v(0.0, GRAVITY);
@@ -75,7 +77,7 @@ impl Ragdoll {
             self.velocity += (steer * speed - self.velocity) * 0.2;
             self.anchor += self.velocity;
             self.anchor.x = self.anchor.x.clamp(20.0, W - 20.0);
-            self.anchor.y = self.anchor.y.clamp(70.0, FLOOR - TORSO - LEG * 2.0);
+            self.anchor.y = self.anchor.y.clamp(70.0, FLOOR - 3.0);
             self.flex(braced);
         }
         for _ in 0..10 {
@@ -102,18 +104,28 @@ impl Ragdoll {
     fn flex(&mut self, braced: bool) {
         self.pull(NECK, self.anchor, 0.5);
         let neck = self.joints[NECK];
-        self.pull(HEAD, neck + v(0.0, -NECK_LEN), 0.14);
-        self.pull(HIP, neck + v(0.0, TORSO), 0.015);
-        for (side, sign) in [(0, -1.0), (1, 1.0)] {
-            // Loose arms are held up just enough to flop about.
-            let (strength, lean) = if braced { (0.4, 0.0) } else { (LOOSE, 0.25) };
-            let shoulder = neck + v(sign * 7.0, -10.0);
-            self.pull(ELBOWS[side], shoulder, strength);
-            self.pull(HANDS[side], shoulder + v(sign * ARM * lean, -ARM), strength);
-            // Barely enough to keep the legs apart.
-            let hip = self.joints[HIP];
-            self.pull(KNEES[side], hip + v(sign * 5.0, 11.0), 0.015);
-            self.pull(FEET[side], hip + v(sign * 8.0, 22.0), 0.015);
+
+        // 0 with room to stand, 1 flat on the floor.
+        let lying = (1.0 - (FLOOR - neck.y) / (TORSO + LEG)).clamp(0.0, 1.0);
+        if lying == 0.0 && self.velocity.x.abs() > 0.5 {
+            self.trailing = -self.velocity.x.signum();
+        }
+        let side = self.trailing;
+        self.pull(HEAD, neck + v(-side * lying, lying - 1.0).unit() * NECK_LEN, 0.14);
+        // Hardly any hold on the lower body, except to lay it out neatly.
+        let hold = 0.015 + 0.15 * lying;
+        self.pull(HIP, hang(neck, TORSO, side), hold);
+        let hip = self.joints[HIP];
+
+        for (i, sign) in [(0, -1.0), (1, 1.0)] {
+            let (strength, lean) = if braced { (0.4, 0.0) } else { (LOOSE, 0.1) };
+            let elbow = neck + v(sign * ARM * 0.55, -ARM * 0.85);
+            self.pull(ELBOWS[i], elbow, strength);
+            self.pull(HANDS[i], elbow + v(sign * ARM * lean, -ARM), strength);
+            // Slightly apart, so that they do not look like one leg.
+            let apart = v(sign * 3.0 * (1.0 - lying), 0.0);
+            self.pull(KNEES[i], hang(hip, LEG, side) + apart, hold);
+            self.pull(FEET[i], hang(self.joints[KNEES[i]], LEG, side) + apart, hold);
         }
     }
 
@@ -154,9 +166,50 @@ impl Ragdoll {
     }
 }
 
+/// Where a bone hanging from `from` ends: straight down, or as far down as the
+/// floor allows and the rest to the side.
+fn hang(from: Vec2, length: f32, side: f32) -> Vec2 {
+    let down = (FLOOR - from.y).clamp(0.0, length);
+    from + v(side * (length * length - down * down).sqrt(), down)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lies_down_calmly_with_arms_up_and_gets_up_again() {
+        for (direction, braced) in [(-1.0, false), (1.0, false), (1.0, true)] {
+            let mut r = Ragdoll::new(v(320.0, 300.0));
+            for _ in 0..20 {
+                r.step(v(direction, 0.0), braced, false);
+            }
+            for _ in 0..240 {
+                r.step(v(0.0, 1.0), braced, false);
+            }
+            for (i, j) in r.joints.iter().enumerate() {
+                let arm = ELBOWS.contains(&i) || HANDS.contains(&i);
+                assert!(arm || j.y > FLOOR - 9.0, "joint {i} is not down: {j:?}");
+            }
+            assert!((r.joints[HIP].x - r.joints[NECK].x) * -direction > TORSO * 0.8, "legs trail behind");
+            assert!(worst_stretch(&r) < 0.1);
+            for (_, dir) in r.muzzles() {
+                assert!(dir.y < -0.85, "arms point up: {dir:?}");
+            }
+            let before = r.joints;
+            r.step(v(0.0, 1.0), braced, false);
+            let shake = (0..JOINTS).map(|i| (r.joints[i] - before[i]).len()).fold(0.0, f32::max);
+            assert!(shake < 0.3, "jitters by {shake}");
+
+            for _ in 0..60 {
+                r.step(v(0.0, -1.0), braced, false);
+            }
+            for _ in 0..400 {
+                r.step(Vec2::default(), braced, false);
+            }
+            assert!(r.joints[HIP].y > r.joints[NECK].y + TORSO * 0.8, "upright again");
+        }
+    }
 
     fn worst_stretch(r: &Ragdoll) -> f32 {
         BONES.iter().map(|&(a, b, l)| ((r.joints[a] - r.joints[b]).len() / l - 1.0).abs()).fold(0.0, f32::max)

@@ -3,7 +3,7 @@
 A ragdoll shooter for the Anbernic RG40XX H on its **stock firmware**.
 You are a loose-jointed stick figure who fires from both arms without stopping.
 Shots go wherever your arms point, so moving about sprays them; brace to aim
-straight up. Alien ships come in 15 waves, each kind with its own weapon and a
+straight up. Fly down to the ground and you lie flat. Alien ships come in 15 waves, each kind with its own weapon and a
 mothership every fifth wave. Then the waves repeat, tougher.
 
 | Handheld | Keyboard | Action |
@@ -30,13 +30,18 @@ If it does not start, look at `Roms/APPS/supershooter/log.txt` on the card.
 
     cargo run
     cargo test
+    cargo run -- --sounds   # hear every effect
     cargo run -- --screenshot out.ppm 8 500   # wave 8 after 500 frames
+
+Sound needs `aplay`, which the handheld has. On Ubuntu or WSL:
+`sudo apt install alsa-utils libasound2-plugins`.
 
 ## Code
 
 - `src/aliens.rs` - ships, weapons, and the `WAVES` list to edit.
 - `src/ragdoll.rs` - the hero's physics.
 - `src/game.rs` - rules: hits, health, score, waves.
+- `src/audio.rs` - sound effects, made in code; edit the `notes` table.
 - `src/scene.rs` - what everything looks like. `src/canvas.rs` - drawing tools.
 - `src/main.rs` - 60 Hz loop.
 - `src/handheld.rs` - `/dev/fb0` screen and `/dev/input/js*` controls.
