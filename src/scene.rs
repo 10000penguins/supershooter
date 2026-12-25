@@ -62,7 +62,7 @@ fn hero(c: &mut Canvas, g: &Game) {
         c.line(j[a], j[b], 4.0, color);
     }
     // Scarf ends trail behind the neck.
-    let trail = v(-g.hero.velocity.x * 4.0, 12.0 - g.hero.velocity.y * 2.0);
+    let trail = v(-g.hero.velocity.x * 2.2, 9.0 - g.hero.velocity.y * 1.5);
     c.line(j[NECK], j[NECK] + trail + v(-3.0, 0.0), 4.0, 0x35c4b5);
     c.line(j[NECK], j[NECK] + trail + v(4.0, 3.0), 3.0, 0x279488);
 
@@ -70,7 +70,7 @@ fn hero(c: &mut Canvas, g: &Game) {
     c.circle(head.x, head.y, HEAD_RADIUS, color);
     // Goggles lie across the face, so they tilt with the head.
     let up = (head - j[NECK]).unit();
-    let side = v(-up.y, up.x) * 4.0;
+    let side = v(-up.y, up.x) * 3.5;
     if g.state == State::GameOver {
         for eye in [head + side, head - side] {
             c.line(eye + v(-2.0, -2.0), eye + v(2.0, 2.0), 1.5, SKY);
@@ -82,7 +82,7 @@ fn hero(c: &mut Canvas, g: &Game) {
         c.circle(head.x - side.x, head.y - side.y, 2.0, 0x9be8ff);
     }
     for hand in HANDS {
-        c.circle(j[hand].x, j[hand].y, 5.0, GLOVE);
+        c.circle(j[hand].x, j[hand].y, 4.0, GLOVE);
     }
 }
 

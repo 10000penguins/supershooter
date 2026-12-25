@@ -13,25 +13,34 @@ const KNEES: [usize; 2] = [7, 8];
 const FEET: [usize; 2] = [9, 10];
 const JOINTS: usize = 11;
 
+// Body proportions in pixels. Everything else follows from these.
+const NECK_LEN: f32 = 12.0;
+const TORSO: f32 = 19.0;
+const ARM: f32 = 12.0; // upper arm; the forearm is the same
+const LEG: f32 = 12.0; // thigh; the shin is the same
+
 /// (joint, joint, length)
 pub const BONES: [(usize, usize, f32); 10] = [
-    (HEAD, NECK, 14.0),
-    (NECK, HIP, 30.0),
-    (NECK, 3, 17.0),
-    (NECK, 4, 17.0),
-    (3, 5, 17.0),
-    (4, 6, 17.0),
-    (HIP, 7, 18.0),
-    (HIP, 8, 18.0),
-    (7, 9, 18.0),
-    (8, 10, 18.0),
+    (HEAD, NECK, NECK_LEN),
+    (NECK, HIP, TORSO),
+    (NECK, 3, ARM),
+    (NECK, 4, ARM),
+    (3, 5, ARM),
+    (4, 6, ARM),
+    (HIP, 7, LEG),
+    (HIP, 8, LEG),
+    (7, 9, LEG),
+    (8, 10, LEG),
 ];
-pub const HEAD_RADIUS: f32 = 9.0;
+pub const HEAD_RADIUS: f32 = 8.0;
 const LIMB_RADIUS: f32 = 2.5;
 
-const SPEED: f32 = 4.2;
-const BRACED_SPEED: f32 = 2.2;
-const GRAVITY: f32 = 0.3;
+const SPEED: f32 = 6.2;
+const BRACED_SPEED: f32 = 3.4;
+const GRAVITY: f32 = 0.25;
+/// Muscle strength of loose arms: lower is floppier, but below about 0.025
+/// they can no longer hold themselves up.
+const LOOSE: f32 = 0.035;
 
 pub struct Ragdoll {
     pub joints: [Vec2; JOINTS],
@@ -44,9 +53,9 @@ pub struct Ragdoll {
 impl Ragdoll {
     pub fn new(at: Vec2) -> Self {
         let offsets = [
-            v(0.0, -14.0), v(0.0, 0.0), v(0.0, 30.0),
-            v(-12.0, -12.0), v(12.0, -12.0), v(-16.0, -28.0), v(16.0, -28.0),
-            v(-6.0, 47.0), v(6.0, 47.0), v(-8.0, 65.0), v(8.0, 65.0),
+            v(0.0, -NECK_LEN), v(0.0, 0.0), v(0.0, TORSO),
+            v(-8.0, -9.0), v(8.0, -9.0), v(-10.0, -20.0), v(10.0, -20.0),
+            v(-4.0, TORSO + 11.0), v(4.0, TORSO + 11.0), v(-6.0, TORSO + 22.0), v(6.0, TORSO + 22.0),
         ];
         let joints = offsets.map(|o| at + o);
         Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default() }
@@ -56,17 +65,17 @@ impl Ragdoll {
     pub fn step(&mut self, steer: Vec2, braced: bool, limp: bool) {
         for i in 0..JOINTS {
             let arm = ELBOWS.contains(&i) || HANDS.contains(&i);
-            let drag = if limp { 0.99 } else if arm && braced { 0.6 } else { 0.95 };
+            let drag = if limp { 0.99 } else if arm && braced { 0.6 } else { 0.975 };
             let motion = (self.joints[i] - self.previous[i]) * drag;
             self.previous[i] = self.joints[i];
             self.joints[i] += motion + v(0.0, GRAVITY);
         }
         if !limp {
             let speed = if braced { BRACED_SPEED } else { SPEED };
-            self.velocity += (steer * speed - self.velocity) * 0.16;
+            self.velocity += (steer * speed - self.velocity) * 0.2;
             self.anchor += self.velocity;
             self.anchor.x = self.anchor.x.clamp(20.0, W - 20.0);
-            self.anchor.y = self.anchor.y.clamp(70.0, FLOOR - 66.0);
+            self.anchor.y = self.anchor.y.clamp(70.0, FLOOR - TORSO - LEG * 2.0);
             self.flex(braced);
         }
         for _ in 0..10 {
@@ -93,18 +102,18 @@ impl Ragdoll {
     fn flex(&mut self, braced: bool) {
         self.pull(NECK, self.anchor, 0.5);
         let neck = self.joints[NECK];
-        self.pull(HEAD, neck + v(0.0, -14.0), 0.25);
-        self.pull(HIP, neck + v(0.0, 30.0), 0.04);
+        self.pull(HEAD, neck + v(0.0, -NECK_LEN), 0.14);
+        self.pull(HIP, neck + v(0.0, TORSO), 0.015);
         for (side, sign) in [(0, -1.0), (1, 1.0)] {
             // Loose arms are held up just enough to flop about.
-            let (strength, lean) = if braced { (0.4, 0.0) } else { (0.06, 0.25) };
-            let shoulder = neck + v(sign * 9.0, -14.0);
+            let (strength, lean) = if braced { (0.4, 0.0) } else { (LOOSE, 0.25) };
+            let shoulder = neck + v(sign * 7.0, -10.0);
             self.pull(ELBOWS[side], shoulder, strength);
-            self.pull(HANDS[side], shoulder + v(sign * 17.0 * lean, -17.0), strength);
+            self.pull(HANDS[side], shoulder + v(sign * ARM * lean, -ARM), strength);
             // Barely enough to keep the legs apart.
             let hip = self.joints[HIP];
-            self.pull(KNEES[side], hip + v(sign * 8.0, 16.0), 0.03);
-            self.pull(FEET[side], hip + v(sign * 12.0, 33.0), 0.03);
+            self.pull(KNEES[side], hip + v(sign * 5.0, 11.0), 0.015);
+            self.pull(FEET[side], hip + v(sign * 8.0, 22.0), 0.015);
         }
     }
 
@@ -180,6 +189,7 @@ mod tests {
             most
         };
         let (loose, braced) = (swing(false), swing(true));
+        println!("swing: loose {loose:.2}, braced {braced:.2}");
         assert!(loose > 0.45 && braced < loose * 0.7, "loose {loose}, braced {braced}");
     }
 
