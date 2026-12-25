@@ -19,6 +19,12 @@ impl Vec2 {
         self.y.atan2(self.x)
     }
 
+    /// Turned clockwise (y points down) by an angle.
+    pub fn rotated(self, angle: f32) -> Vec2 {
+        let (sin, cos) = angle.sin_cos();
+        v(self.x * cos - self.y * sin, self.x * sin + self.y * cos)
+    }
+
     pub fn len(self) -> f32 {
         self.x.hypot(self.y)
     }

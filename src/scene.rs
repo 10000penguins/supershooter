@@ -70,19 +70,19 @@ fn hero(c: &mut Canvas, g: &Game) {
     c.circle(head.x, head.y, HEAD_RADIUS, color);
     // Goggles lie across the face, so they tilt with the head.
     let up = (head - j[NECK]).unit();
-    let side = v(-up.y, up.x) * 2.8;
+    let side = v(-up.y, up.x) * 2.0;
     if g.state == State::GameOver {
         for eye in [head + side, head - side] {
             c.line(eye + v(-2.0, -2.0), eye + v(2.0, 2.0), 1.5, SKY);
             c.line(eye + v(-2.0, 2.0), eye + v(2.0, -2.0), 1.5, SKY);
         }
     } else {
-        c.line(head + side, head - side, 5.0, 0x27405e);
-        c.circle(head.x + side.x, head.y + side.y, 1.6, 0x9be8ff);
-        c.circle(head.x - side.x, head.y - side.y, 1.6, 0x9be8ff);
+        c.line(head + side, head - side, 3.6, 0x27405e);
+        c.circle(head.x + side.x, head.y + side.y, 1.1, 0x9be8ff);
+        c.circle(head.x - side.x, head.y - side.y, 1.1, 0x9be8ff);
     }
     for hand in HANDS {
-        c.circle(j[hand].x, j[hand].y, 3.5, GLOVE);
+        c.circle(j[hand].x, j[hand].y, 3.0, GLOVE);
     }
 }
 

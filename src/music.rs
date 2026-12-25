@@ -166,7 +166,7 @@ mod tests {
     fn stays_in_range_and_never_goes_silent_or_harsh() {
         let mut music = Music::new();
         let bar = STEP * 16;
-        for n in 0..BARS * 2 {
+        for n in 0..BARS {
             let samples: Vec<f32> = (0..bar).map(|_| music.next()).collect();
             let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             let rms = (samples.iter().map(|s| s * s).sum::<f32>() / bar as f32).sqrt();

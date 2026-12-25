@@ -1,21 +1,22 @@
-//! The hero: points joined by fixed-length bones (Verlet physics), plus weak
-//! "muscles" that hold the pose. Movement swings the arms, and the arms aim.
+//! The hero: points joined by fixed-length bones (Verlet physics). The player
+//! steers his neck. Weak "muscles" keep the body in shape but not upright, so
+//! he somersaults with his own momentum, and what touches the ground pushes
+//! back. Only the arms always reach upwards, and they aim.
 
 use crate::game::{FLOOR, W};
 use crate::vec2::{Vec2, v};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{PI, TAU};
 
 pub const HEAD: usize = 0;
 pub const NECK: usize = 1;
 pub const HIP: usize = 2;
 pub const ELBOWS: [usize; 2] = [3, 4];
 pub const HANDS: [usize; 2] = [5, 6];
-const KNEES: [usize; 2] = [7, 8];
 const FEET: [usize; 2] = [9, 10];
 const JOINTS: usize = 11;
 
 // Body proportions in pixels. Everything else follows from these.
-const NECK_LEN: f32 = 9.0;
+const NECK_LEN: f32 = 7.5;
 const TORSO: f32 = 14.0;
 const ARM: f32 = 9.5; // upper arm; the forearm is the same
 const LEG: f32 = 9.0; // thigh; the shin is the same
@@ -33,31 +34,45 @@ pub const BONES: [(usize, usize, f32); 10] = [
     (7, 9, LEG),
     (8, 10, LEG),
 ];
-pub const HEAD_RADIUS: f32 = 6.5;
+pub const HEAD_RADIUS: f32 = 4.5;
 const LIMB_RADIUS: f32 = 2.0;
 
 const SPEED: f32 = 6.2;
 const BRACED_SPEED: f32 = 3.4;
 const GRAVITY: f32 = 0.25;
+/// Gravity on the body. Low, so that he can go right over the top.
+const BODY_GRAVITY: f32 = 0.1;
 /// Muscle strength of the arms when not bracing: lower is floppier, but below
 /// about 0.025 they can no longer hold themselves up.
 const LOOSE: f32 = 0.15;
-/// Muscle strength of the body and legs.
-const BODY: f32 = 0.09;
-/// How long limbs keep bouncing: 1.0 would be for ever.
-const SPRING: f32 = 0.982;
-/// How strongly a change of speed throws the body back.
-const TRAIL: f32 = 1.5;
-/// How quickly he straightens up again while moving on; 0.07 is about a second.
-const RECOVER: f32 = 0.07;
-/// Fastest the body swings round, in radians per frame.
-const SWING: f32 = 0.24;
+/// How firmly the body and legs keep their shape.
+const BODY: f32 = 0.12;
+/// How long he keeps spinning and bouncing: 1.0 would be for ever.
+const SPRING: f32 = 0.995;
+/// How strongly rushing towards his own feet (or head) tips him over.
+const TIP: f32 = 0.6;
+/// How much of its speed a limb keeps when it bounces off the ground.
+const BOUNCE: f32 = 0.6;
+/// How much of the ground's push reaches his flight, 0.0..=1.0.
+const GROUND_PUSH: f32 = 0.5;
 /// Neck height above the floor when standing on slightly spread legs.
 const STANDING: f32 = TORSO + LEG * 1.8;
 
+/// Shape of the body as seen from the neck, when upright.
+const POSE: [(usize, Vec2); 6] = [
+    (HEAD, v(0.0, -NECK_LEN)),
+    (HIP, v(0.0, TORSO)),
+    (7, v(-5.0, TORSO + LEG * 0.85)),
+    (8, v(5.0, TORSO + LEG * 0.85)),
+    (9, v(-9.0, TORSO + LEG * 1.75)),
+    (10, v(9.0, TORSO + LEG * 1.75)),
+];
+
 /// Joints that may not come closer than this, so that he bends but does not
 /// fold in on himself: (joint, joint, smallest distance).
-const LIMITS: [(usize, usize, f32); 7] = [
+const LIMITS: [(usize, usize, f32); 9] = [
+    (NECK, 5, ARM * 1.9),
+    (NECK, 6, ARM * 1.9),
     (HEAD, HIP, (NECK_LEN + TORSO) * 0.85),
     (NECK, 7, (TORSO + LEG) * 0.75),
     (NECK, 8, (TORSO + LEG) * 0.75),
@@ -73,21 +88,22 @@ pub struct Ragdoll {
     /// The point the neck hangs from; this is what the player steers.
     anchor: Vec2,
     pub velocity: Vec2,
-    /// Angle from the neck to the feet that the muscles aim for.
-    heading: f32,
-    /// The movement he has got used to. Only what differs from it bends him.
-    settled: Vec2,
+    /// Rotation of the body: 0 is upright, positive is clockwise. Counts whole
+    /// turns, so it keeps growing while he somersaults.
+    pub rotation: f32,
+    /// Change of `rotation` in the last step.
+    pub spin: f32,
 }
 
 impl Ragdoll {
     pub fn new(at: Vec2) -> Self {
         let offsets = [
             v(0.0, -NECK_LEN), v(0.0, 0.0), v(0.0, TORSO),
-            v(-6.0, -7.0), v(6.0, -7.0), v(-7.0, -16.0), v(7.0, -16.0),
+            v(-4.0, -9.0), v(4.0, -9.0), v(-6.0, -18.0), v(6.0, -18.0),
             v(-3.0, TORSO + LEG), v(3.0, TORSO + LEG), v(-4.0, TORSO + LEG * 2.0), v(4.0, TORSO + LEG * 2.0),
         ];
         let joints = offsets.map(|o| at + o);
-        Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default(), heading: FRAC_PI_2, settled: Vec2::default() }
+        Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default(), rotation: 0.0, spin: 0.0 }
     }
 
     /// `steer` has length 0..=1. A limp ragdoll has no muscles and just falls.
@@ -97,10 +113,11 @@ impl Ragdoll {
             let drag = if limp { 0.99 } else if arm && braced { 0.6 } else if arm { 0.94 } else { SPRING };
             let motion = (self.joints[i] - self.previous[i]) * drag;
             self.previous[i] = self.joints[i];
-            self.joints[i] += motion + v(0.0, GRAVITY);
+            self.joints[i] += motion + v(0.0, if arm || limp { GRAVITY } else { BODY_GRAVITY });
         }
         if !limp {
             let speed = if braced { BRACED_SPEED } else { SPEED };
+            let before = self.velocity;
             self.velocity += (steer * speed - self.velocity) * 0.2;
             let from = self.anchor;
             self.anchor += self.velocity;
@@ -111,13 +128,14 @@ impl Ragdoll {
             // Standing: unless pushed down, the legs lift him to full height.
             let height = FLOOR - self.anchor.y;
             if steer.y <= 0.0 && height < STANDING && self.on_his_feet() {
-                self.anchor.y -= (STANDING - height) * 0.08;
+                self.anchor.y -= (STANDING - height) * 0.15;
             }
-            // He gets used to stopping sooner than to moving.
-            let rate = if self.velocity.len() < self.settled.len() { RECOVER * 3.0 } else { RECOVER };
-            self.settled += (self.velocity - self.settled) * rate;
+            if !braced && !self.on_the_ground() {
+                self.tip(self.velocity - before);
+            }
             self.flex(braced);
         }
+        let impacts: [f32; JOINTS] = std::array::from_fn(|i| self.joints[i].y - self.previous[i].y);
         for _ in 0..10 {
             let bones = BONES.map(|b| (b, false));
             let limits = LIMITS.map(|l| (l, true));
@@ -137,11 +155,29 @@ impl Ragdoll {
                 j.x = j.x.clamp(4.0, W - 4.0);
                 if j.y > FLOOR {
                     j.y = FLOOR;
-                    // Floor friction.
-                    self.previous[i].x += (j.x - self.previous[i].x) * 0.1;
+                    // Floor friction: a foot that touches down nearly sticks.
+                    self.previous[i].x += (j.x - self.previous[i].x) * 0.2;
                 }
             }
         }
+        // Landing hard kicks a limb back up, which turns the whole body.
+        for (i, impact) in impacts.into_iter().enumerate() {
+            if self.joints[i].y > FLOOR - 0.5 && impact > 1.5 {
+                self.previous[i].y = self.joints[i].y + impact * BOUNCE;
+            }
+        }
+        if !limp && self.on_the_ground() {
+            // He goes where the ground lets him, not just where he steers: a
+            // planted leg can hold him up, slow him down or vault him over.
+            let mut push = (self.joints[NECK] - self.anchor) * GROUND_PUSH;
+            push.y = push.y.min(0.0); // the ground never pulls
+            self.anchor += push;
+            self.velocity += push * 0.5;
+        }
+    }
+
+    fn on_the_ground(&self) -> bool {
+        POSE.iter().any(|&(i, _)| self.joints[i].y > FLOOR - 0.5)
     }
 
     fn on_his_feet(&self) -> bool {
@@ -149,30 +185,44 @@ impl Ragdoll {
         body.y > body.x.abs() * 1.5 && FEET.iter().any(|&f| self.joints[f].y > FLOOR - 2.0)
     }
 
+    /// Speeding up swings the body by itself, except straight along its axis.
+    /// Real bodies are never that perfectly balanced, so tip him over, unless
+    /// he moves gently or braces himself.
+    fn tip(&mut self, surge: Vec2) {
+        let down = Vec2::from_angle(self.rotation + PI / 2.0);
+        let into = (surge.dot(down) - 0.5).max(0.0);
+        let direction = if self.spin < 0.0 { -1.0 } else { 1.0 };
+        for (i, offset) in POSE {
+            let across = offset.rotated(self.rotation + PI / 2.0);
+            self.kick(i, across * (direction * into * TIP / TORSO));
+        }
+    }
+
     fn flex(&mut self, braced: bool) {
         self.pull(NECK, self.anchor, 0.5);
         let neck = self.joints[NECK];
-        // Setting off throws the body out behind him: legs above him in a dive, to
-        // the right when flying left. Then he straightens up again.
-        let surge = self.velocity - self.settled;
-        let wanted = (v(0.0, 1.0) - surge * TRAIL).angle();
-        let turn = (wanted - self.heading + PI).rem_euclid(TAU) - PI;
-        self.heading += turn.clamp(-SWING, SWING);
-        let along = Vec2::from_angle(self.heading);
-        let across = v(along.y, -along.x);
-        self.pull(HEAD, neck - along * NECK_LEN, 0.2);
-        self.pull(HIP, neck + along * TORSO, BODY);
-        let hip = self.joints[HIP];
+
+        // Find the rotation at which the pose fits the body best, then pull
+        // gently towards that. This holds the shape without stopping the spin.
+        let (mut cos, mut sin) = (0.0, 0.0);
+        for (i, offset) in POSE {
+            let d = self.joints[i] - neck;
+            cos += offset.dot(d);
+            sin += offset.x * d.y - offset.y * d.x;
+        }
+        let turn = sin.atan2(cos) - self.rotation;
+        self.spin = (turn + PI).rem_euclid(TAU) - PI;
+        self.rotation += self.spin;
+        for (i, offset) in POSE {
+            self.pull(i, neck + offset.rotated(self.rotation), BODY);
+        }
 
         for (i, sign) in [(0, -1.0), (1, 1.0)] {
-            let (strength, lean) = if braced { (0.4, 0.0) } else { (LOOSE, 0.25) };
-            let elbow = neck + v(sign * ARM * 0.85, -ARM * 0.55);
+            // Straight up from the shoulders and almost parallel.
+            let (strength, lean) = if braced { (0.4, 0.0) } else { (LOOSE, 1.5) };
+            let elbow = neck + v(sign * 4.0, -ARM * 0.9);
             self.pull(ELBOWS[i], elbow, strength);
-            self.pull(HANDS[i], elbow + v(sign * ARM * lean, -ARM), strength);
-            // Slightly apart, so that they do not look like one leg.
-            let apart = across * (sign * 5.0);
-            self.pull(KNEES[i], hip + along * LEG + apart, BODY * 0.6);
-            self.pull(FEET[i], hip + along * (LEG * 2.0) + apart * 1.8, BODY * 0.4);
+            self.pull(HANDS[i], elbow + v(sign * lean, -ARM), strength);
         }
     }
 
@@ -232,15 +282,20 @@ mod tests {
             let standing = TORSO + LEG * 2.0;
             assert!(r.joints[NECK].y > FLOOR - standing * 0.5, "gives way: {:?}", r.joints[NECK]);
             assert!(worst_stretch(&r) < 0.15, "stretched by {}", worst_stretch(&r));
-            let before = r.joints;
-            r.step(v(0.0, 1.0), braced, false);
-            let shake = (0..JOINTS).map(|i| (r.joints[i] - before[i]).len()).fold(0.0, f32::max);
+            // Average over a second how far the most restless joint moves per frame.
+            let mut shake = 0.0;
+            for _ in 0..60 {
+                let before = r.joints;
+                r.step(v(0.0, 1.0), braced, false);
+                shake += (0..JOINTS).map(|i| (r.joints[i] - before[i]).len()).fold(0.0, f32::max) / 60.0;
+            }
+            println!("pressed down after moving {direction}, braced {braced}: shakes by {shake:.2} px");
             assert!(shake < 0.5, "jitters by {shake}");
 
             for _ in 0..60 {
                 r.step(v(0.0, -1.0), braced, false);
             }
-            for _ in 0..300 {
+            for _ in 0..1200 {
                 r.step(Vec2::default(), braced, false);
             }
             assert!(r.joints[HIP].y > r.joints[NECK].y + TORSO * 0.8, "upright again");
@@ -256,65 +311,87 @@ mod tests {
         }
     }
 
-    fn body_angle(r: &Ragdoll) -> f32 {
-        let feet = (r.joints[FEET[0]] + r.joints[FEET[1]]) * 0.5 - r.joints[NECK];
-        feet.x.atan2(feet.y).to_degrees()
-    }
-
     #[test]
-    fn legs_trail_at_first_then_straighten_up() {
+    fn setting_off_throws_the_body_round_in_every_direction() {
         for step in 0..8 {
             let direction = Vec2::from_angle(step as f32 * TAU / 8.0);
             let mut r = Ragdoll::new(v(320.0, 250.0));
-            let mut best = -1.0f32;
-            for t in 0..100 {
+            let mut most = 0.0f32;
+            for _ in 0..120 {
                 // Undo the travel, so that he never reaches an edge.
                 r.shift(r.velocity * -1.0);
                 r.step(direction, false, false);
-                let feet = (r.joints[FEET[0]] + r.joints[FEET[1]]) * 0.5 - r.joints[NECK];
-                if t < 30 {
-                    best = best.max(-feet.unit().dot(direction));
+                most = most.max(r.rotation.abs());
+            }
+            println!("moving {direction:.1?}: turns up to {:.0} degrees", most.to_degrees());
+            // Upwards just pulls him straight.
+            assert!(direction.y < -0.9 || most > 1.0, "moving {direction:?}: {most}");
+        }
+    }
+
+    #[test]
+    fn changing_direction_makes_him_somersault_and_rest_calms_him() {
+        let mut r = Ragdoll::new(v(320.0, 250.0));
+        let (mut turned, mut fastest) = (0.0, 0.0f32);
+        for t in 0..600 {
+            r.step(v(if t / 40 % 2 == 0 { 1.0 } else { -1.0 }, 0.0), false, false);
+            turned += r.spin.abs();
+            fastest = fastest.max(r.spin.abs());
+        }
+        println!("turned {:.1} times in 10 s, at most {:.0} degrees per frame", turned / TAU, fastest.to_degrees());
+        assert!(turned / TAU > 3.0 && fastest < 1.0);
+        let mut frames = 0;
+        while r.spin.abs() > 0.01 || r.rotation.cos() < 0.95 {
+            r.step(Vec2::default(), false, false);
+            frames += 1;
+            assert!(frames < 60 * 20, "never calms down");
+        }
+        println!("calm after {:.1} s", frames as f32 / 60.0);
+    }
+
+    #[test]
+    fn a_leg_on_the_ground_changes_his_flight() {
+        // Somersault, then come down so that a leg catches the ground mid-spin.
+        // Fly the same path high up for comparison, from many starting points.
+        let mut changes = vec![];
+        for start in 0..20 {
+            let height = 70.0 + start as f32 * 4.0;
+            let mut low = Ragdoll::new(v(150.0, FLOOR - height));
+            let mut high = Ragdoll::new(v(150.0, FLOOR - height - 200.0));
+            let mut since_contact = 0;
+            for t in 0..120 {
+                let steer = if t < 15 { v(1.0, 0.0) } else { v(0.4, 0.6) };
+                low.step(steer, false, false);
+                high.step(steer, false, false);
+                since_contact += (since_contact > 0 || low.on_the_ground()) as u32;
+                if since_contact == 20 {
+                    changes.push((low.rotation - high.rotation).abs().to_degrees());
                 }
             }
-            println!("moving {direction:.1?}: best match {best:.2}, later {:.0} degrees", body_angle(&r));
-            assert!(best > 0.75, "moving {direction:?}: trails by {best}");
-            assert!(body_angle(&r).abs() < 25.0, "moving {direction:?}: ends at {}", body_angle(&r));
         }
+        changes.sort_by(f32::total_cmp);
+        println!("a third of a second after touching down, rotation has changed by {changes:.0?}");
+        assert_eq!(changes.len(), 20, "every flight lands");
+        assert!(changes[10] > 45.0, "typically {} degrees", changes[10]);
     }
 
     #[test]
-    fn springs_back_past_the_middle_when_stopping() {
-        let mut r = Ragdoll::new(v(320.0, 250.0));
-        for _ in 0..12 {
-            r.step(v(1.0, 0.0), false, false);
+    fn stands_on_spread_legs_when_lowered_gently_or_braced() {
+        for (steer, braced) in [(0.35, false), (1.0, true)] {
+            let mut r = Ragdoll::new(v(320.0, 380.0));
+            while r.joints[NECK].y < FLOOR - STANDING * 0.8 {
+                r.step(v(0.0, steer), braced, false);
+            }
+            for _ in 0..200 {
+                r.step(Vec2::default(), false, false);
+            }
+            let height = FLOOR - r.joints[NECK].y;
+            let stance = (r.joints[FEET[0]].x - r.joints[FEET[1]].x).abs();
+            println!("stands {height:.0} px tall of {STANDING}, feet {stance:.0} px apart");
+            assert!((height - STANDING).abs() < 4.0, "height {height}");
+            assert!(FEET.iter().all(|&f| r.joints[f].y > FLOOR - 3.0), "both feet down");
+            assert!(stance > 8.0, "stance {stance}");
         }
-        let mut angles = vec![];
-        for _ in 0..240 {
-            r.step(Vec2::default(), false, false);
-            angles.push(body_angle(&r));
-        }
-        let swings = angles.windows(2).filter(|w| (w[0] > 0.0) != (w[1] > 0.0)).count();
-        let (most, least) = angles.iter().fold((0.0f32, 0.0f32), |(a, b), &x| (a.max(x), b.min(x)));
-        println!("after stopping: {least:.0} to {most:.0} degrees, {swings} swings, ends at {:.1}", angles[239]);
-        assert!(swings >= 2 && most > 10.0);
-        assert!(angles[239].abs() < 5.0);
-    }
-
-    #[test]
-    fn stands_on_spread_legs_when_lowered_gently() {
-        let mut r = Ragdoll::new(v(320.0, 380.0));
-        while r.joints[NECK].y < FLOOR - STANDING * 0.8 {
-            r.step(v(0.0, 0.35), false, false);
-        }
-        for _ in 0..200 {
-            r.step(Vec2::default(), false, false);
-        }
-        let height = FLOOR - r.joints[NECK].y;
-        let stance = (r.joints[FEET[0]].x - r.joints[FEET[1]].x).abs();
-        println!("stands {height:.0} px tall of {STANDING}, feet {stance:.0} px apart");
-        assert!((height - STANDING).abs() < 4.0, "height {height}");
-        assert!(FEET.iter().all(|&f| r.joints[f].y > FLOOR - 3.0), "both feet down");
-        assert!(stance > 8.0, "stance {stance}");
     }
 
     #[test]
