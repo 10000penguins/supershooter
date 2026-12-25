@@ -3,6 +3,7 @@
 
 use crate::game::{FLOOR, W};
 use crate::vec2::{Vec2, v};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub const HEAD: usize = 0;
 pub const NECK: usize = 1;
@@ -42,9 +43,11 @@ const GRAVITY: f32 = 0.25;
 /// about 0.025 they can no longer hold themselves up.
 const LOOSE: f32 = 0.11;
 /// Muscle strength of the body and legs.
-const BODY: f32 = 0.07;
-/// How far the body leans back when moving.
-const LEAN: f32 = 0.11;
+const BODY: f32 = 0.16;
+/// How strongly movement, rather than gravity, decides where the legs point.
+const TRAIL: f32 = 1.5;
+/// Fastest the body swings round, in radians per frame.
+const SWING: f32 = 0.24;
 
 /// Joints that may not come closer than this, so that he bends but does not
 /// fold in on himself: (joint, joint, smallest distance).
@@ -64,6 +67,8 @@ pub struct Ragdoll {
     /// The point the neck hangs from; this is what the player steers.
     anchor: Vec2,
     pub velocity: Vec2,
+    /// Angle from the neck to the feet that the muscles aim for.
+    heading: f32,
 }
 
 impl Ragdoll {
@@ -74,7 +79,7 @@ impl Ragdoll {
             v(-3.0, TORSO + LEG), v(3.0, TORSO + LEG), v(-4.0, TORSO + LEG * 2.0), v(4.0, TORSO + LEG * 2.0),
         ];
         let joints = offsets.map(|o| at + o);
-        Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default() }
+        Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default(), heading: FRAC_PI_2 }
     }
 
     /// `steer` has length 0..=1. A limp ragdoll has no muscles and just falls.
@@ -89,9 +94,12 @@ impl Ragdoll {
         if !limp {
             let speed = if braced { BRACED_SPEED } else { SPEED };
             self.velocity += (steer * speed - self.velocity) * 0.2;
+            let from = self.anchor;
             self.anchor += self.velocity;
             self.anchor.x = self.anchor.x.clamp(20.0, W - 20.0);
             self.anchor.y = self.anchor.y.clamp(70.0, FLOOR - 3.0);
+            // Pushing against an edge is not movement.
+            self.velocity = self.anchor - from;
             self.flex(braced);
         }
         for _ in 0..10 {
@@ -123,8 +131,12 @@ impl Ragdoll {
     fn flex(&mut self, braced: bool) {
         self.pull(NECK, self.anchor, 0.5);
         let neck = self.joints[NECK];
-        // The body streams out behind the way he moves.
-        let along = v(-self.velocity.x * LEAN, 1.0).unit();
+        // The body streams out behind the way he moves: legs above him in a dive,
+        // to the right when flying left, and hanging down at rest.
+        let wanted = (v(0.0, 1.0) - self.velocity * TRAIL).angle();
+        let turn = (wanted - self.heading + PI).rem_euclid(TAU) - PI;
+        self.heading += turn.clamp(-SWING, SWING);
+        let along = Vec2::from_angle(self.heading);
         let across = v(along.y, -along.x);
         self.pull(HEAD, neck - along * NECK_LEN, 0.2);
         self.pull(HIP, neck + along * TORSO, BODY);
@@ -214,15 +226,31 @@ mod tests {
     }
 
     #[test]
-    fn body_trails_movement_without_folding_up() {
-        let mut r = Ragdoll::new(v(100.0, 300.0));
-        for _ in 0..45 {
-            r.step(v(1.0, 0.0), false, false);
+    fn legs_trail_opposite_to_movement_in_every_direction() {
+        for braced in [false, true] {
+            for step in 0..8 {
+                let direction = Vec2::from_angle(step as f32 * TAU / 8.0);
+                let mut r = Ragdoll::new(v(320.0, 250.0) - direction * 60.0);
+                for _ in 0..28 {
+                    r.step(direction, braced, false);
+                }
+                let feet = (r.joints[FEET[0]] + r.joints[FEET[1]]) * 0.5 - r.joints[NECK];
+                let match_ = -feet.unit().dot(direction);
+                println!("braced {braced}, moving {direction:.1?}: feet at {feet:.0?}, match {match_:.2}");
+                assert!(match_ > 0.8, "moving {direction:?}, feet at {feet:?}");
+                assert!(feet.len() > (TORSO + LEG * 2.0) * 0.8, "stretched out");
+            }
         }
-        assert!(r.joints[HIP].x < r.joints[NECK].x - 3.0, "leans back when flying right");
+    }
+
+    #[test]
+    fn does_not_fold_up_when_weaving() {
+        let mut r = Ragdoll::new(v(320.0, 250.0));
         let mut shortest = f32::MAX;
-        for t in 0..1200 {
-            r.step(v(if t / 25 % 2 == 0 { 1.0 } else { -1.0 }, 0.0), false, false);
+        for t in 0..2400 {
+            let there = if t / 25 % 2 == 0 { 1.0 } else { -1.0 };
+            let steer = if t < 1200 { v(there, 0.0) } else { v(0.0, there) };
+            r.step(steer, false, false);
             for foot in FEET {
                 shortest = shortest.min((r.joints[foot] - r.joints[NECK]).len());
             }
