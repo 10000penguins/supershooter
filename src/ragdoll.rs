@@ -45,10 +45,14 @@ const BODY_GRAVITY: f32 = 0.1;
 /// Muscle strength of the arms when not bracing: lower is floppier, but below
 /// about 0.025 they can no longer hold themselves up.
 const LOOSE: f32 = 0.15;
+/// Both arms wave from side to side together, unless bracing: how far, in
+/// radians, and how many frames one full wave takes.
+const WAVE_ANGLE: f32 = 0.55;
+const WAVE_FRAMES: f32 = 100.0;
 /// How firmly the body and legs keep their shape.
 const BODY: f32 = 0.12;
 /// How long he keeps spinning and bouncing: 1.0 would be for ever.
-const SPRING: f32 = 0.995;
+const SPRING: f32 = 0.985;
 /// How strongly rushing towards his own feet (or head) tips him over.
 const TIP: f32 = 0.6;
 /// How much of its speed a limb keeps when it bounces off the ground.
@@ -93,6 +97,8 @@ pub struct Ragdoll {
     pub rotation: f32,
     /// Change of `rotation` in the last step.
     pub spin: f32,
+    /// Position in the arm wave, 0.0..1.0.
+    wave: f32,
 }
 
 impl Ragdoll {
@@ -103,7 +109,7 @@ impl Ragdoll {
             v(-3.0, TORSO + LEG), v(3.0, TORSO + LEG), v(-4.0, TORSO + LEG * 2.0), v(4.0, TORSO + LEG * 2.0),
         ];
         let joints = offsets.map(|o| at + o);
-        Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default(), rotation: 0.0, spin: 0.0 }
+        Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default(), rotation: 0.0, spin: 0.0, wave: 0.0 }
     }
 
     /// `steer` has length 0..=1. A limp ragdoll has no muscles and just falls.
@@ -217,12 +223,14 @@ impl Ragdoll {
             self.pull(i, neck + offset.rotated(self.rotation), BODY);
         }
 
+        self.wave = (self.wave + 1.0 / WAVE_FRAMES).fract();
+        let sway = if braced { 0.0 } else { (self.wave * TAU).sin() * WAVE_ANGLE };
         for (i, sign) in [(0, -1.0), (1, 1.0)] {
             // Straight up from the shoulders and almost parallel.
             let (strength, lean) = if braced { (0.4, 0.0) } else { (LOOSE, 1.5) };
-            let elbow = neck + v(sign * 4.0, -ARM * 0.9);
+            let elbow = neck + v(sign * 4.0, -ARM * 0.9).rotated(sway);
             self.pull(ELBOWS[i], elbow, strength);
-            self.pull(HANDS[i], elbow + v(sign * lean, -ARM), strength);
+            self.pull(HANDS[i], elbow + v(sign * lean, -ARM).rotated(sway), strength);
         }
     }
 
@@ -282,12 +290,13 @@ mod tests {
             let standing = TORSO + LEG * 2.0;
             assert!(r.joints[NECK].y > FLOOR - standing * 0.5, "gives way: {:?}", r.joints[NECK]);
             assert!(worst_stretch(&r) < 0.15, "stretched by {}", worst_stretch(&r));
-            // Average over a second how far the most restless joint moves per frame.
+            // Average over a second how far the most restless joint of the body moves
+            // per frame. The arms are meant to move.
             let mut shake = 0.0;
             for _ in 0..60 {
                 let before = r.joints;
                 r.step(v(0.0, 1.0), braced, false);
-                shake += (0..JOINTS).map(|i| (r.joints[i] - before[i]).len()).fold(0.0, f32::max) / 60.0;
+                shake += POSE.iter().map(|&(i, _)| (r.joints[i] - before[i]).len()).fold(0.0, f32::max) / 60.0;
             }
             println!("pressed down after moving {direction}, braced {braced}: shakes by {shake:.2} px");
             assert!(shake < 0.5, "jitters by {shake}");
@@ -395,13 +404,30 @@ mod tests {
     }
 
     #[test]
-    fn arms_do_not_cross_at_rest() {
-        let mut r = Ragdoll::new(v(320.0, 250.0));
-        for _ in 0..300 {
-            r.step(Vec2::default(), false, false);
+    fn arms_wave_together_without_crossing_and_brace_stops_them() {
+        for braced in [false, true] {
+            let mut r = Ragdoll::new(v(320.0, 250.0));
+            let (mut left_most, mut right_most, mut apart) = (0.0f32, 0.0f32, 0.0f32);
+            for t in 0..600 {
+                r.step(Vec2::default(), braced, false);
+                if t < 100 {
+                    continue;
+                }
+                let [(left, a), (right, b)] = r.muzzles();
+                assert!(right.x > left.x + ARM * 0.6, "hands cross");
+                let (a, b) = (a.x.atan2(-a.y).to_degrees(), b.x.atan2(-b.y).to_degrees());
+                left_most = left_most.min((a + b) / 2.0);
+                right_most = right_most.max((a + b) / 2.0);
+                apart = apart.max((a - b).abs());
+            }
+            println!("braced {braced}: aim waves {left_most:.0} to {right_most:.0} degrees, arms within {apart:.0}");
+            assert!(apart < 25.0, "arms point {apart} degrees apart");
+            if braced {
+                assert!(right_most - left_most < 5.0);
+            } else {
+                assert!(left_most < -20.0 && right_most > 20.0);
+            }
         }
-        let [(left, a), (right, b)] = r.muzzles();
-        assert!(right.x - left.x > ARM && a.x < -0.05 && b.x > 0.05, "{a:?} {b:?}");
     }
 
     #[test]
@@ -434,7 +460,7 @@ mod tests {
             }
             assert!((r.joints[NECK] - v(320.0, 300.0)).len() < 8.0);
             for (_, dir) in r.muzzles() {
-                assert!(dir.y < -0.85, "braced {braced}: {dir:?}");
+                assert!(dir.y < if braced { -0.95 } else { -0.7 }, "braced {braced}: {dir:?}");
             }
         }
     }
