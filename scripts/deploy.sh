@@ -1,10 +1,12 @@
 #!/bin/bash
-# Builds, then copies the game to the Roms/APPS folder of the SD card.
-#   scripts/deploy.sh /mnt/e/Roms/APPS                    (card in this computer)
-#   scripts/deploy.sh root@192.168.1.50:/mnt/mmc/Roms/APPS (SSH, if you set it up)
+# Builds, then copies the game to the handheld's Roms/APPS folder.
+#   scripts/deploy.sh                      (over SSH, to the address below)
+#   scripts/deploy.sh /mnt/e/Roms/APPS     (SD card in this computer)
+#   scripts/deploy.sh user@host:/path/APPS (another address)
 set -euo pipefail
-[ $# -eq 1 ] || { sed -n '2,4s/^# *//p' "$0" >&2; exit 1; }
-dest="$1"
+DEFAULT_DEST="root@192.168.0.169:/mnt/mmc/Roms/APPS"
+[ $# -le 1 ] || { sed -n '2,5s/^# *//p' "$0" >&2; exit 1; }
+dest="${1:-$DEFAULT_DEST}"
 case "$dest" in
   *:*) ;;
   *) [ -d "$dest" ] || { echo "No such folder: $dest (is the SD card mounted?)" >&2; exit 1; }

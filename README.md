@@ -15,8 +15,9 @@ The ship fires by itself: dodge, and stay under the boss to damage it.
     scripts/build.sh    # fills dist/; needs only rustup
 
 Copy **both** items in `dist/` into `Roms/APPS` on the SD card, then start
-"Supershooter" from the handheld's APPS menu. `scripts/deploy.sh <APPS folder>`
-builds and copies in one go. In WSL, mount the card first (here as drive E):
+"Supershooter" from the handheld's APPS menu. `scripts/deploy.sh`
+builds and copies over SSH to the address set at the top of that script;
+`scripts/deploy.sh <APPS folder>` copies to an SD card instead. In WSL, mount the card first (here as drive E):
 
     sudo mkdir -p /mnt/e && sudo mount -t drvfs E: /mnt/e
 
