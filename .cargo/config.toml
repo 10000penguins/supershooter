@@ -1,0 +1,4 @@
+# The handheld build is one static file, linked by the linker Rust ships with:
+# no C compiler or device libraries needed.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
