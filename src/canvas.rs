@@ -1,6 +1,7 @@
 //! A 640x480 software canvas. Colours are 0xRRGGBB.
 
 use crate::game::{H, W};
+use crate::vec2::Vec2;
 
 pub const WIDTH: usize = W as usize;
 pub const HEIGHT: usize = H as usize;
@@ -49,20 +50,34 @@ impl Canvas {
         }
     }
 
-    /// Number whose top right corner is at (right, top), in a 3x5 pixel font.
-    pub fn number(&mut self, n: u32, right: f32, top: f32, color: u32) {
-        const DIGITS: [u16; 10] = [
-            0b111_101_101_101_111, 0b010_110_010_010_111, 0b111_001_111_100_111, 0b111_001_111_001_111,
-            0b101_101_111_001_001, 0b111_100_111_001_111, 0b111_100_111_101_111, 0b111_001_001_001_001,
-            0b111_101_111_101_111, 0b111_101_111_001_111,
-        ];
-        const PX: f32 = 3.0;
-        for (i, digit) in n.to_string().bytes().rev().enumerate() {
-            let left = right - (i as f32 * 4.0 + 3.0) * PX;
-            for bit in 0..15 {
-                if (DIGITS[(digit - b'0') as usize] >> (14 - bit)) & 1 == 1 {
-                    let (col, row) = ((bit % 3) as f32 + 0.5, (bit / 3) as f32 + 0.5);
-                    self.rect(left + col * PX, top + row * PX, PX, PX, color);
+    /// Line with round, soft ends. With `a == b` it is a dot.
+    pub fn line(&mut self, a: Vec2, b: Vec2, width: f32, color: u32) {
+        let r = width / 2.0;
+        let (w, h) = ((a.x - b.x).abs() + width + 2.0, (a.y - b.y).abs() + width + 2.0);
+        let (left, right) = span((a.x + b.x) / 2.0, w, WIDTH);
+        let (top, bottom) = span((a.y + b.y) / 2.0, h, HEIGHT);
+        for row in top..bottom {
+            for col in left..right {
+                let at = Vec2 { x: col as f32 + 0.5, y: row as f32 + 0.5 };
+                let cover = (r + 0.5 - at.distance_to_segment(a, b)).clamp(0.0, 1.0);
+                let p = &mut self.pixels[row * WIDTH + col];
+                *p = mix(*p, color, (cover * 256.0) as u32);
+            }
+        }
+    }
+
+    /// Text (A-Z, 0-9) in a 3x5 pixel font enlarged `scale` times. `align` says
+    /// which part of the text is at `x`: 0.0 left, 0.5 middle, 1.0 right.
+    pub fn text(&mut self, text: &str, x: f32, top: f32, scale: f32, align: f32, color: u32) {
+        let width = (text.len() as f32 * 4.0 - 1.0) * scale;
+        let left = (x - width * align).round();
+        for (i, letter) in text.bytes().enumerate() {
+            for (row, bits) in glyph(letter).iter().enumerate() {
+                for col in 0..3 {
+                    if bits & (4 >> col) != 0 {
+                        let px = left + (i as f32 * 4.0 + col as f32 + 0.5) * scale;
+                        self.rect(px, top + (row as f32 + 0.5) * scale, scale, scale, color);
+                    }
                 }
             }
         }
@@ -74,6 +89,24 @@ impl Canvas {
             out.extend_from_slice(&p.to_be_bytes()[1..]);
         }
         std::fs::write(path, out)
+    }
+}
+
+/// Five rows of three pixels, each row an octal digit.
+fn glyph(letter: u8) -> &'static [u8; 5] {
+    const DIGITS: [&[u8; 5]; 10] = [
+        b"75557", b"26227", b"71747", b"71717", b"55711", b"74717", b"74757", b"71111", b"75757", b"75717",
+    ];
+    const LETTERS: [&[u8; 5]; 26] = [
+        b"25755", b"65656", b"34443", b"65556", b"74647", b"74644", b"34553", b"55755", b"72227",
+        b"11152", b"55655", b"44447", b"57755", b"65555", b"25552", b"65644", b"25563", b"65655",
+        b"34216", b"72222", b"55557", b"55552", b"55775", b"55255", b"55222", b"71247",
+    ];
+    // ASCII digits keep their value in the low bits, so rows can be used as is.
+    match letter {
+        b'0'..=b'9' => DIGITS[(letter - b'0') as usize],
+        b'A'..=b'Z' => LETTERS[(letter - b'A') as usize],
+        _ => b"00000",
     }
 }
 

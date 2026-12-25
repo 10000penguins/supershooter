@@ -1,49 +1,32 @@
-//! Game rules only: no SDL in here, so it can be unit tested anywhere.
+//! Game rules only: no screen or input devices, so it can be tested anywhere.
 //! `Game::step` advances the world by exactly 1/60 s.
 
-use std::f32::consts::{PI, TAU};
+use crate::aliens::{self, Beam, Ship, Shot, ShotKind};
+use crate::ragdoll::{HANDS, NECK, Ragdoll};
+use crate::vec2::{Vec2, v};
+use std::f32::consts::TAU;
 
 pub const W: f32 = 640.0;
 pub const H: f32 = 480.0;
+pub const FLOOR: f32 = H - 22.0;
+pub const MAX_HEALTH: u32 = 100;
+pub const BANNER_FRAMES: u32 = 100;
 
-const PLAYER_SPEED: f32 = 4.0;
-const FOCUS_SPEED: f32 = 1.8;
-pub const PLAYER_HIT_RADIUS: f32 = 3.0;
-pub const BULLET_RADIUS: f32 = 6.0;
-pub const BOSS_RADIUS: f32 = 26.0;
-const START_LIVES: u32 = 3;
-const INVULNERABLE_FRAMES: u32 = 120;
-const PATTERN_FRAMES: u32 = 360;
-const MAX_BULLETS: usize = 1500;
+const FIRE_INTERVAL: u32 = 7;
+const BULLET_SPEED: f32 = 9.5;
+const SAFE_FRAMES: u32 = 45;
+const WAVE_HEAL: u32 = 25;
+const MAX_SPARKS: usize = 250;
 
 #[derive(Clone, Copy, Default)]
 pub struct Input {
     /// Movement, each in -1.0..=1.0.
     pub dx: f32,
     pub dy: f32,
-    /// Held: move slowly for precise dodging.
-    pub focus: bool,
+    /// Held: stiffen the arms to aim straight up, and move slower.
+    pub brace: bool,
     /// True only on the frame Start was pressed.
     pub start: bool,
-}
-
-pub struct Bullet {
-    pub x: f32,
-    pub y: f32,
-    vx: f32,
-    vy: f32,
-}
-
-impl Bullet {
-    fn step(&mut self) {
-        self.x += self.vx;
-        self.y += self.vy;
-    }
-
-    fn on_screen(&self) -> bool {
-        let m = BULLET_RADIUS * 2.0;
-        self.x > -m && self.x < W + m && self.y > -m && self.y < H + m
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -53,43 +36,55 @@ pub enum State {
     GameOver,
 }
 
+pub struct Bullet {
+    pub at: Vec2,
+    pub velocity: Vec2,
+}
+
+pub struct Spark {
+    pub at: Vec2,
+    velocity: Vec2,
+    pub life: u32,
+    pub color: u32,
+}
+
 pub struct Game {
     pub state: State,
-    pub x: f32,
-    pub y: f32,
-    pub lives: u32,
-    pub invulnerable: u32,
+    pub hero: Ragdoll,
+    pub health: u32,
+    /// Frames left in which the hero cannot be hurt again.
+    pub safe: u32,
     pub score: u32,
-    pub level: u32,
-    pub boss_x: f32,
-    pub boss_y: f32,
-    pub boss_hp: u32,
-    pub shots: Vec<Bullet>,
+    pub wave: u32,
+    /// Counts down while "WAVE n" is shown; the ships come when it ends.
+    pub banner: u32,
+    pub ships: Vec<Ship>,
+    pub shots: Vec<Shot>,
     pub bullets: Vec<Bullet>,
-    frame: u32,
+    pub sparks: Vec<Spark>,
+    pub frame: u32,
 }
 
 impl Game {
     pub fn new() -> Self {
-        Game {
-            state: State::Playing,
-            x: W / 2.0,
-            y: H - 60.0,
-            lives: START_LIVES,
-            invulnerable: INVULNERABLE_FRAMES,
-            score: 0,
-            level: 1,
-            boss_x: W / 2.0,
-            boss_y: 90.0,
-            boss_hp: Self::max_hp(1),
-            shots: Vec::new(),
-            bullets: Vec::with_capacity(MAX_BULLETS),
-            frame: 0,
-        }
+        Self::at_wave(1)
     }
 
-    pub fn max_hp(level: u32) -> u32 {
-        200 + 100 * level
+    pub fn at_wave(wave: u32) -> Self {
+        Game {
+            state: State::Playing,
+            hero: Ragdoll::new(v(W / 2.0, 360.0)),
+            health: MAX_HEALTH,
+            safe: 0,
+            score: 0,
+            wave: wave.max(1),
+            banner: BANNER_FRAMES,
+            ships: Vec::new(),
+            shots: Vec::new(),
+            bullets: Vec::new(),
+            sparks: Vec::new(),
+            frame: 0,
+        }
     }
 
     pub fn step(&mut self, input: Input) {
@@ -100,106 +95,183 @@ impl Game {
                 State::GameOver => *self = Game::new(),
             }
         }
-        if self.state != State::Playing {
+        if self.state == State::Paused {
             return;
         }
+        let alive = self.state == State::Playing;
 
         self.frame += 1;
-        self.move_player(input);
-        self.boss_x = W / 2.0 + (self.frame as f32 * 0.012).sin() * 200.0;
-        self.fire_pattern();
-
-        for b in self.shots.iter_mut().chain(&mut self.bullets) {
-            b.step();
+        self.safe = self.safe.saturating_sub(1);
+        let mut steer = v(input.dx, input.dy);
+        if steer.len() > 1.0 {
+            steer = steer.unit();
         }
-        self.shots.retain(Bullet::on_screen);
-        self.bullets.retain(Bullet::on_screen);
-
-        self.hit_boss();
-        self.hit_player();
+        self.hero.step(steer, input.brace, !alive);
+        if alive {
+            self.shoot();
+            self.advance_wave();
+        }
+        self.step_ships(alive);
+        self.step_shots();
+        self.step_bullets();
+        for s in &mut self.sparks {
+            s.velocity.y += 0.08;
+            s.at += s.velocity;
+            s.life -= 1;
+        }
+        self.sparks.retain(|s| s.life > 0);
     }
 
-    fn move_player(&mut self, input: Input) {
-        // Keep diagonals from being faster than straight lines.
-        let len = input.dx.hypot(input.dy).max(1.0);
-        let speed = if input.focus { FOCUS_SPEED } else { PLAYER_SPEED };
-        self.x = (self.x + input.dx / len * speed).clamp(12.0, W - 12.0);
-        self.y = (self.y + input.dy / len * speed).clamp(12.0, H - 12.0);
-
-        // The ship always fires.
-        if self.frame.is_multiple_of(5) {
-            for side in [-7.0, 7.0] {
-                self.shots.push(Bullet { x: self.x + side, y: self.y - 14.0, vx: 0.0, vy: -11.0 });
-            }
-        }
-    }
-
-    /// Add new enemy patterns here.
-    fn fire_pattern(&mut self) {
-        let t = self.frame;
-        let speed = 1.8 + 0.2 * self.level.min(8) as f32;
-        match (t / PATTERN_FRAMES) % 3 {
-            // Spiral with four rotating arms.
-            0 if t.is_multiple_of(4) => {
-                for arm in 0..4 {
-                    self.shoot(t as f32 * 0.045 + arm as f32 * TAU / 4.0, speed);
-                }
-            }
-            // Fans aimed at the player.
-            1 if t.is_multiple_of(35) => {
-                let aim = (self.y - self.boss_y).atan2(self.x - self.boss_x);
-                for i in -4..=4 {
-                    self.shoot(aim + i as f32 * PI / 18.0, speed * 1.3);
-                }
-            }
-            // Full rings, each slightly rotated.
-            2 if t.is_multiple_of(40) => {
-                for i in 0..28 {
-                    self.shoot(t as f32 * 0.01 + i as f32 * TAU / 28.0, speed);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn shoot(&mut self, angle: f32, speed: f32) {
-        if self.bullets.len() < MAX_BULLETS {
-            let (sin, cos) = angle.sin_cos();
-            self.bullets.push(Bullet { x: self.boss_x, y: self.boss_y, vx: cos * speed, vy: sin * speed });
-        }
-    }
-
-    fn hit_boss(&mut self) {
-        let (bx, by) = (self.boss_x, self.boss_y);
-        let before = self.shots.len();
-        self.shots.retain(|s| (s.x - bx).hypot(s.y - by) > BOSS_RADIUS);
-        let hits = (before - self.shots.len()) as u32;
-        self.score += hits * 10;
-        self.boss_hp = self.boss_hp.saturating_sub(hits);
-        if self.boss_hp == 0 {
-            self.score += 1000 * self.level;
-            self.level += 1;
-            self.boss_hp = Self::max_hp(self.level);
-            self.bullets.clear();
-        }
-    }
-
-    fn hit_player(&mut self) {
-        if self.invulnerable > 0 {
-            self.invulnerable -= 1;
+    fn shoot(&mut self) {
+        if !self.frame.is_multiple_of(FIRE_INTERVAL) {
             return;
         }
-        let reach = PLAYER_HIT_RADIUS + BULLET_RADIUS * 0.7;
-        let (x, y) = (self.x, self.y);
-        let hit = self.bullets.iter().any(|b| (b.x - x).hypot(b.y - y) < reach)
-            || (self.boss_x - x).hypot(self.boss_y - y) < BOSS_RADIUS + PLAYER_HIT_RADIUS;
-        if hit {
-            self.lives -= 1;
-            self.bullets.clear();
-            self.invulnerable = INVULNERABLE_FRAMES;
-            if self.lives == 0 {
-                self.state = State::GameOver;
+        for (hand, (at, direction)) in HANDS.into_iter().zip(self.hero.muzzles()) {
+            self.bullets.push(Bullet { at, velocity: direction * BULLET_SPEED });
+            self.hero.kick(hand, direction * -1.2);
+        }
+    }
+
+    fn advance_wave(&mut self) {
+        if self.banner > 0 {
+            self.banner -= 1;
+            if self.banner == 0 {
+                self.ships = aliens::spawn(self.wave);
             }
+        } else if self.ships.is_empty() {
+            self.score += 100 * self.wave;
+            self.wave += 1;
+            self.banner = BANNER_FRAMES;
+            self.health = (self.health + WAVE_HEAL).min(MAX_HEALTH);
+            self.shots.clear();
+        }
+    }
+
+    fn step_ships(&mut self, alive: bool) {
+        let tier = aliens::tier(self.wave);
+        let mut ships = std::mem::take(&mut self.ships);
+        for ship in &mut ships {
+            ship.step();
+            if !alive {
+                continue;
+            }
+            let hero = self.hero.joints[NECK];
+            ship.fire(hero, tier, &mut self.shots);
+            match ship.beam() {
+                Some(Beam::Laser) => {
+                    let reach = ship.beam_reach();
+                    let struck = (0..self.hero.joints.len()).find(|&i| {
+                        let j = self.hero.joints[i];
+                        (j.x - ship.at.x).abs() < reach && j.y > ship.at.y
+                    });
+                    if let Some(joint) = struck {
+                        let side = if hero.x < ship.at.x { -1.0 } else { 1.0 };
+                        self.hurt(20, joint, v(side * 5.0, 2.0));
+                    }
+                }
+                Some(Beam::Tractor) => {
+                    // Lifts every limb in the beam, and so drags the hero along.
+                    for i in 0..self.hero.joints.len() {
+                        let j = self.hero.joints[i];
+                        if (j.x - ship.at.x).abs() < ship.beam_reach() && j.y > ship.at.y {
+                            self.hero.kick(i, v(0.0, -0.45));
+                            self.hero.velocity.y -= 0.045;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if let Some(joint) = self.hero.touched_by(ship.at, ship.radius() * 0.8) {
+                self.hurt(12, joint, (hero - ship.at).unit() * 6.0);
+            }
+        }
+        self.ships = ships;
+    }
+
+    fn step_shots(&mut self) {
+        let hero = self.hero.joints[NECK];
+        let mut shots = std::mem::take(&mut self.shots);
+        let mut shrapnel = Vec::new();
+        shots.retain_mut(|s| {
+            s.step(hero);
+            if let Some(joint) = self.hero.touched_by(s.at, s.radius() * 0.8) {
+                self.hurt(s.damage(), joint, s.velocity.unit() * 4.0);
+                self.burst(s.at, 6, 0xffb060);
+                return false;
+            }
+            if s.kind != ShotKind::Bolt && (s.fuse == 0 || s.at.y > FLOOR) {
+                self.burst(s.at, 14, 0xffb060);
+                if s.kind == ShotKind::Bomb {
+                    aliens::burst(s.at, &mut shrapnel);
+                }
+                return false;
+            }
+            s.fuse > 0 && s.at.y < FLOOR && s.at.y > -60.0 && s.at.x > -30.0 && s.at.x < W + 30.0
+        });
+        shots.append(&mut shrapnel);
+        self.shots = shots;
+    }
+
+    fn step_bullets(&mut self) {
+        let mut bullets = std::mem::take(&mut self.bullets);
+        bullets.retain_mut(|b| {
+            b.at += b.velocity;
+            if let Some(ship) = self.ships.iter_mut().find(|s| (s.at - b.at).len() < s.radius() + 3.0) {
+                ship.hp = ship.hp.saturating_sub(1);
+                ship.flash = 4;
+                return false;
+            }
+            // Missiles can be shot down.
+            let missile = self
+                .shots
+                .iter()
+                .position(|s| s.kind == ShotKind::Missile && (s.at - b.at).len() < s.radius() + 5.0);
+            if let Some(i) = missile {
+                let s = self.shots.swap_remove(i);
+                self.score += 20;
+                self.burst(s.at, 8, 0xffb060);
+                return false;
+            }
+            b.at.x > -10.0 && b.at.x < W + 10.0 && b.at.y > -10.0 && b.at.y < FLOOR
+        });
+        self.bullets = bullets;
+
+        let mut ships = std::mem::take(&mut self.ships);
+        ships.retain(|s| {
+            if s.hp == 0 {
+                self.score += s.points();
+                self.burst(s.at, s.radius() as u32, 0x7dffb0);
+                self.burst(s.at, s.radius() as u32, 0xffe08a);
+            }
+            s.hp > 0
+        });
+        self.ships = ships;
+    }
+
+    fn hurt(&mut self, damage: u32, joint: usize, push: Vec2) {
+        if self.safe > 0 || self.state != State::Playing {
+            return;
+        }
+        self.health = self.health.saturating_sub(damage);
+        self.safe = SAFE_FRAMES;
+        self.hero.knock(joint, push);
+        if self.health == 0 {
+            self.state = State::GameOver;
+            self.hero.knock(NECK, push + v(0.0, -4.0));
+            self.burst(self.hero.joints[NECK], 24, 0xff6a5a);
+        }
+    }
+
+    fn burst(&mut self, at: Vec2, count: u32, color: u32) {
+        for i in 0..count {
+            if self.sparks.len() >= MAX_SPARKS {
+                return;
+            }
+            // Scrambled enough to look random, yet always repeatable.
+            let n = (self.frame.wrapping_mul(31) + i * 17) % 23;
+            let angle = i as f32 * TAU / count as f32 + n as f32 * 0.1;
+            let velocity = Vec2::from_angle(angle) * (0.8 + n as f32 * 0.14);
+            self.sparks.push(Spark { at, velocity, life: 18 + n, color });
         }
     }
 }
@@ -207,61 +279,121 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aliens::{Kind, WAVES};
+    use std::collections::HashSet;
 
-    const START: Input = Input { dx: 0.0, dy: 0.0, focus: false, start: true };
+    const START: Input = Input { dx: 0.0, dy: 0.0, brace: false, start: true };
+
+    /// Stays under the nearest ship; if `dodge`, sidesteps shots and lasers.
+    fn bot(g: &Game, dodge: bool) -> Input {
+        let me = g.hero.joints[NECK];
+        let near = g.ships.iter().filter(|s| s.age > 0).min_by(|a, b| {
+            (a.at.x - me.x).abs().total_cmp(&(b.at.x - me.x).abs())
+        });
+        let mut dx = near.map_or(0.0, |s| ((s.at.x - me.x) / 20.0).clamp(-1.0, 1.0));
+        for s in g.shots.iter().filter(|_| dodge) {
+            let d = me + v(0.0, 10.0) - s.at;
+            if d.len() < 90.0 && s.velocity.dot(d) > 0.0 {
+                dx = if d.x > 0.0 { 1.0 } else { -1.0 };
+            }
+        }
+        for s in g.ships.iter().filter(|_| dodge) {
+            let off = me.x - s.at.x;
+            if matches!(s.beam(), Some(Beam::Laser | Beam::LaserWarning)) && off.abs() < s.beam_reach() + 40.0 {
+                dx = if off > 0.0 { 1.0 } else { -1.0 };
+            }
+        }
+        Input { dx, dy: if me.y < 370.0 { 0.5 } else { 0.0 }, brace: (g.frame / 60).is_multiple_of(2), start: false }
+    }
 
     #[test]
-    fn hit_costs_a_life_then_game_over_then_restart() {
+    fn every_wave_can_be_beaten() {
+        for wave in 1..=WAVES.len() as u32 + 5 {
+            let mut g = Game::at_wave(wave);
+            let mut frames = 0;
+            while g.wave == wave {
+                g.health = MAX_HEALTH;
+                g.step(bot(&g, false));
+                frames += 1;
+                assert!(frames < 60 * 120, "wave {wave} takes over two minutes");
+                assert!(g.shots.len() < 600 && g.sparks.len() <= MAX_SPARKS);
+            }
+            println!("wave {wave}: {:.0} s", frames as f32 / 60.0);
+        }
+    }
+
+    #[test]
+    fn difficulty_is_sane() {
         let mut g = Game::new();
-        for left in (0..START_LIVES).rev() {
-            g.invulnerable = 0;
-            g.bullets.push(Bullet { x: g.x, y: g.y, vx: 0.0, vy: 0.0 });
+        while g.state == State::Playing && g.wave < 60 {
+            g.step(bot(&g, true));
+        }
+        println!("bot reached wave {} with {} points", g.wave, g.score);
+        assert!(g.wave >= 3, "a simple bot should survive the opening");
+        assert!(g.wave < 60, "it should not be endless");
+    }
+
+    #[test]
+    fn standing_still_is_deadly_and_start_restarts() {
+        let mut g = Game::at_wave(2);
+        for _ in 0..60 * 180 {
             g.step(Input::default());
-            assert_eq!(g.lives, left);
         }
         assert_eq!(g.state, State::GameOver);
         g.step(START);
-        assert_eq!((g.state, g.lives), (State::Playing, START_LIVES));
+        assert_eq!((g.state, g.wave, g.health), (State::Playing, 1, MAX_HEALTH));
+    }
+
+    #[test]
+    fn every_kind_of_ship_uses_its_own_weapon() {
+        let kinds: HashSet<Kind> = WAVES.iter().flat_map(|w| w.iter().map(|&(k, _)| k)).collect();
+        assert_eq!(kinds.len(), 8);
+        for wave in 1..=WAVES.len() as u32 {
+            for mut ship in aliens::spawn(wave) {
+                let (mut shots, mut beamed) = (Vec::new(), false);
+                for _ in 0..1200 {
+                    ship.step();
+                    ship.fire(v(320.0, 380.0), 0, &mut shots);
+                    beamed |= ship.beam().is_some();
+                }
+                assert!(beamed || !shots.is_empty(), "{:?} never attacks", ship.kind);
+                assert!((0.0..=W).contains(&ship.at.x) && ship.at.y > 0.0, "{:?} left the screen", ship.kind);
+            }
+        }
+    }
+
+    #[test]
+    fn tractor_beam_lifts_the_hero() {
+        let height = |with_beam: bool| {
+            let mut g = Game::at_wave(7);
+            g.banner = 0;
+            g.ships = aliens::spawn(7);
+            g.ships.retain(|s| s.kind == Kind::Tractor);
+            for _ in 0..400 {
+                g.health = MAX_HEALTH;
+                g.ships[0].hp = 1000;
+                g.step(Input::default());
+                if with_beam && g.ships[0].beam().is_some() {
+                    g.ships[0].at.x = g.hero.joints[NECK].x;
+                    return (0..60).fold(g.hero.joints[NECK].y, |_, _| {
+                        let x = g.hero.joints[NECK].x;
+                        g.hero.velocity.x += (g.ships[0].at.x - x) * 0.05;
+                        g.step(Input::default());
+                        g.hero.joints[NECK].y
+                    });
+                }
+            }
+            g.hero.joints[NECK].y
+        };
+        assert!(height(true) < height(false) - 15.0);
     }
 
     #[test]
     fn pause_freezes_the_world() {
         let mut g = Game::new();
         g.step(START);
-        let x = g.x;
+        let joints = g.hero.joints;
         g.step(Input { dx: 1.0, ..Default::default() });
-        assert_eq!((g.state, g.x), (State::Paused, x));
-    }
-
-    #[test]
-    fn player_stays_on_screen_and_diagonal_is_not_faster() {
-        let mut g = Game::new();
-        let (x, y) = (g.x, g.y);
-        g.step(Input { dx: 1.0, dy: -1.0, ..Default::default() });
-        assert!(((g.x - x).hypot(g.y - y) - PLAYER_SPEED).abs() < 0.01);
-        for _ in 0..500 {
-            g.step(Input { dx: 1.0, dy: 1.0, ..Default::default() });
-        }
-        assert!(g.x <= W && g.y <= H);
-    }
-
-    #[test]
-    fn beating_the_boss_advances_the_level() {
-        let mut g = Game::new();
-        g.boss_hp = 1;
-        g.shots.push(Bullet { x: g.boss_x, y: g.boss_y, vx: 0.0, vy: 0.0 });
-        g.step(Input::default());
-        assert_eq!((g.level, g.boss_hp), (2, Game::max_hp(2)));
-    }
-
-    #[test]
-    fn long_run_keeps_bullets_bounded() {
-        let mut g = Game::new();
-        for _ in 0..20_000 {
-            g.invulnerable = 2;
-            g.step(Input::default());
-            assert!(g.bullets.len() <= MAX_BULLETS);
-        }
-        assert!(g.level > 1);
+        assert_eq!((g.state, g.hero.joints), (State::Paused, joints));
     }
 }

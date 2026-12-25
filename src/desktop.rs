@@ -21,7 +21,7 @@ impl Platform {
         Controls {
             dx: axis(Key::Left, Key::Right),
             dy: axis(Key::Up, Key::Down),
-            focus: key(Key::LeftShift),
+            brace: key(Key::LeftShift),
             start: key(Key::Enter),
             quit: key(Key::Escape) || !self.window.is_open(),
         }

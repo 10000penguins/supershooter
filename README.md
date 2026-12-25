@@ -1,12 +1,15 @@
 # Supershooter
 
-A small bullet hell starter for the Anbernic RG40XX H on its **stock firmware**.
-The ship fires by itself: dodge, and stay under the boss to damage it.
+A ragdoll shooter for the Anbernic RG40XX H on its **stock firmware**.
+You are a loose-jointed stick figure who fires from both arms without stopping.
+Shots go wherever your arms point, so moving about sprays them; brace to aim
+straight up. Alien ships come in 15 waves, each kind with its own weapon and a
+mothership every fifth wave. Then the waves repeat, tougher.
 
 | Handheld | Keyboard | Action |
 |---|---|---|
 | D-pad / stick | Arrows | Move |
-| A, B, L1 or R1 | Left Shift | Move slowly (the white dot is your hitbox) |
+| A, B, L1 or R1 | Left Shift | Brace: stiff arms, slower movement |
 | Start | Enter | Pause / restart after game over |
 | Menu, or Start+Select | Escape | Quit |
 
@@ -27,11 +30,15 @@ If it does not start, look at `Roms/APPS/supershooter/log.txt` on the card.
 
     cargo run
     cargo test
+    cargo run -- --screenshot out.ppm 8 500   # wave 8 after 500 frames
 
 ## Code
 
-- `src/game.rs` - rules only. New bullet patterns go in `fire_pattern`.
-- `src/canvas.rs` - software drawing. `src/main.rs` - 60 Hz loop and scene.
+- `src/aliens.rs` - ships, weapons, and the `WAVES` list to edit.
+- `src/ragdoll.rs` - the hero's physics.
+- `src/game.rs` - rules: hits, health, score, waves.
+- `src/scene.rs` - what everything looks like. `src/canvas.rs` - drawing tools.
+- `src/main.rs` - 60 Hz loop.
 - `src/handheld.rs` - `/dev/fb0` screen and `/dev/input/js*` controls.
 - `src/desktop.rs` - PC test window.
 - `device/Supershooter.sh` - launcher that the stock menu runs.

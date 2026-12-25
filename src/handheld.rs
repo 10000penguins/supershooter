@@ -294,7 +294,7 @@ impl Pad {
         Controls {
             dx: (self.stick[0] + self.dpad[0]).clamp(-1.0, 1.0),
             dy: (self.stick[1] + self.dpad[1]).clamp(-1.0, 1.0),
-            focus: b(btn::A) || b(btn::B) || b(btn::L1) || b(btn::R1),
+            brace: b(btn::A) || b(btn::B) || b(btn::L1) || b(btn::R1),
             start: b(btn::START),
             quit: b(btn::MENU) || b(btn::MENU_HOLD) || (b(btn::START) && b(btn::SELECT)),
         }
@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(send(32767, 2, 5).dy, 1.0, "d-pad");
         assert_eq!(send(0, 2, 5).dy, 0.0);
         assert_eq!(send(32767, 2, 3), Controls::default(), "unused axis");
-        assert!(send(1, 1, 0).focus);
+        assert!(send(1, 1, 0).brace);
         let c = send(1, 1, 7);
         assert!(c.start && !c.quit);
         assert!(send(1, 1, 6).quit, "start + select");

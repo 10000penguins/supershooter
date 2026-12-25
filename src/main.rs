@@ -1,3 +1,4 @@
+mod aliens;
 mod canvas;
 mod game;
 #[cfg(any(target_arch = "aarch64", all(test, target_os = "linux")))]
@@ -6,6 +7,9 @@ mod handheld;
 #[cfg(not(target_arch = "aarch64"))]
 mod desktop;
 mod platform;
+mod ragdoll;
+mod scene;
+mod vec2;
 
 #[cfg(not(target_arch = "aarch64"))]
 use desktop::Platform;
@@ -13,7 +17,8 @@ use desktop::Platform;
 use handheld::Platform;
 
 use canvas::Canvas;
-use game::{BOSS_RADIUS, BULLET_RADIUS, Game, H, Input, PLAYER_HIT_RADIUS, State, W};
+use game::{Game, Input};
+use scene::draw;
 use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
@@ -23,8 +28,12 @@ fn main() -> Result<(), String> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => play(),
         // Needs no screen or controls: a quick check that the program works.
-        ["--screenshot", path] => screenshot(path),
-        _ => Err("usage: supershooter [--screenshot FILE.ppm]".into()),
+        ["--screenshot", path] => screenshot(path, 1, 300),
+        ["--screenshot", path, wave, frames] => match (wave.parse(), frames.parse()) {
+            (Ok(wave), Ok(frames)) => screenshot(path, wave, frames),
+            _ => Err("WAVE and FRAMES must be numbers".into()),
+        },
+        _ => Err("usage: supershooter [--screenshot FILE.ppm [WAVE FRAMES]]".into()),
     }
 }
 
@@ -44,7 +53,7 @@ fn play() -> Result<(), String> {
         }
         let start = c.start && !start_was_down;
         start_was_down = c.start;
-        game.step(Input { dx: c.dx, dy: c.dy, focus: c.focus, start });
+        game.step(Input { dx: c.dx, dy: c.dy, brace: c.brace, start });
 
         draw(&mut canvas, &game);
         platform.present(&canvas)?;
@@ -59,55 +68,16 @@ fn play() -> Result<(), String> {
     }
 }
 
-fn screenshot(path: &str) -> Result<(), String> {
+/// Plays `frames` frames of a wave, weaving from side to side.
+fn screenshot(path: &str, wave: u32, frames: u32) -> Result<(), String> {
     let mut canvas = Canvas::new();
-    let mut game = Game::new();
+    let mut game = Game::at_wave(wave);
     let begin = Instant::now();
-    for _ in 0..300 {
-        game.step(Input::default());
+    for t in 0..frames {
+        let dx = if t / 40 % 2 == 0 { 1.0 } else { -1.0 };
+        game.step(Input { dx, ..Default::default() });
         draw(&mut canvas, &game);
     }
-    println!("300 frames, {:.2} ms each", begin.elapsed().as_secs_f32() * 1000.0 / 300.0);
+    println!("{frames} frames, {:.2} ms each", begin.elapsed().as_secs_f32() * 1000.0 / frames.max(1) as f32);
     canvas.save_ppm(path).map_err(|e| format!("{path}: {e}"))
-}
-
-fn draw(c: &mut Canvas, g: &Game) {
-    c.clear(0x0a0818);
-
-    for s in &g.shots {
-        c.rect(s.x, s.y, 3.0, 12.0, 0x78e6ff);
-    }
-
-    c.circle(g.boss_x, g.boss_y, BOSS_RADIUS, 0xc83cdc);
-    c.circle(g.boss_x, g.boss_y, BOSS_RADIUS * 0.5, 0xffc85a);
-
-    // Blink while invulnerable.
-    if g.state != State::GameOver && (g.invulnerable / 6).is_multiple_of(2) {
-        c.rect(g.x, g.y + 4.0, 24.0, 6.0, 0x5aa0ff);
-        c.rect(g.x, g.y, 8.0, 24.0, 0x5aa0ff);
-        c.circle(g.x, g.y, PLAYER_HIT_RADIUS, 0xffffff);
-    }
-
-    for b in &g.bullets {
-        c.circle(b.x, b.y, BULLET_RADIUS, 0xff466e);
-        c.circle(b.x, b.y, BULLET_RADIUS * 0.5, 0xffffff);
-    }
-
-    // Boss health, lives, score.
-    let health = (W - 20.0) * g.boss_hp as f32 / Game::max_hp(g.level) as f32;
-    c.rect(10.0 + health / 2.0, 10.0, health, 5.0, 0xff5078);
-    for i in 0..g.lives {
-        c.circle(18.0 + i as f32 * 16.0, H - 16.0, 6.0, 0x5aa0ff);
-    }
-    c.number(g.score, W - 12.0, H - 26.0, 0xffffff);
-
-    match g.state {
-        State::Playing => {}
-        State::Paused => {
-            c.tint(0x000000, 150);
-            c.rect(W / 2.0 - 14.0, H / 2.0, 12.0, 50.0, 0xffffff);
-            c.rect(W / 2.0 + 14.0, H / 2.0, 12.0, 50.0, 0xffffff);
-        }
-        State::GameOver => c.tint(0x780014, 150),
-    }
 }
