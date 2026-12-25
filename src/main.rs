@@ -7,6 +7,7 @@ mod game;
 mod handheld;
 #[cfg(not(target_arch = "aarch64"))]
 mod desktop;
+mod music;
 mod platform;
 mod ragdoll;
 mod scene;
@@ -19,7 +20,7 @@ use handheld::Platform;
 
 use audio::Audio;
 use canvas::Canvas;
-use game::{Game, Input};
+use game::{Game, Input, State};
 use scene::draw;
 use std::time::{Duration, Instant};
 
@@ -36,7 +37,8 @@ fn main() -> Result<(), String> {
             _ => Err("WAVE and FRAMES must be numbers".into()),
         },
         ["--sounds"] => sounds(),
-        _ => Err("usage: supershooter [--screenshot FILE.ppm [WAVE FRAMES] | --sounds]".into()),
+        ["--music", path] => save_music(path),
+        _ => Err("usage: supershooter [--screenshot FILE.ppm [WAVE FRAMES] | --sounds | --music FILE.wav]".into()),
     }
 }
 
@@ -62,6 +64,11 @@ fn play() -> Result<(), String> {
             audio.play(sfx);
         }
 
+        audio.music(match game.state {
+            State::Playing => 1.0,
+            State::Paused => 0.25,
+            State::GameOver => 0.5,
+        });
         draw(&mut canvas, &game);
         platform.present(&canvas)?;
 
@@ -73,6 +80,25 @@ fn play() -> Result<(), String> {
         }
         frame_start = Instant::now();
     }
+}
+
+/// Saves one round of the music as a sound file.
+fn save_music(path: &str) -> Result<(), String> {
+    let begin = Instant::now();
+    let mut music = music::Music::new();
+    let length = music::Music::LENGTH;
+    let samples = (0..length).map(|_| ((music.next() * 0.7).tanh() * 32767.0) as i16).flat_map(i16::to_le_bytes);
+    let size = length as u32 * 2;
+    let mut file = b"RIFF".to_vec();
+    file.extend((size + 36).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    file.extend(48_000u32.to_le_bytes());
+    file.extend(96_000u32.to_le_bytes());
+    file.extend(b"\x02\0\x10\0data");
+    file.extend(size.to_le_bytes());
+    file.extend(samples);
+    println!("{:.0} s of music took {:.2} s to make", length as f32 / 48_000.0, begin.elapsed().as_secs_f32());
+    std::fs::write(path, file).map_err(|e| format!("{path}: {e}"))
 }
 
 /// Plays every effect in turn.

@@ -13,8 +13,10 @@ pub const FLOOR: f32 = H - 22.0;
 pub const MAX_HEALTH: u32 = 100;
 pub const BANNER_FRAMES: u32 = 100;
 
-const FIRE_INTERVAL: u32 = 7;
+const FIRE_INTERVAL: u32 = 2;
 const BULLET_SPEED: f32 = 9.5;
+/// Bends the streams of bullets into arcs.
+const BULLET_GRAVITY: f32 = 0.06;
 const SAFE_FRAMES: u32 = 45;
 const WAVE_HEAL: u32 = 25;
 const MAX_SPARKS: usize = 250;
@@ -138,10 +140,9 @@ impl Game {
         if !self.frame.is_multiple_of(FIRE_INTERVAL) {
             return;
         }
-        self.sound(Sfx::Shoot);
         for (hand, (at, direction)) in HANDS.into_iter().zip(self.hero.muzzles()) {
             self.bullets.push(Bullet { at, velocity: direction * BULLET_SPEED });
-            self.hero.kick(hand, direction * -1.2);
+            self.hero.kick(hand, direction * -0.3);
         }
     }
 
@@ -245,11 +246,11 @@ impl Game {
     fn step_bullets(&mut self) {
         let mut bullets = std::mem::take(&mut self.bullets);
         bullets.retain_mut(|b| {
+            b.velocity.y += BULLET_GRAVITY;
             b.at += b.velocity;
-            if let Some(ship) = self.ships.iter_mut().find(|s| (s.at - b.at).len() < s.radius() + 3.0) {
+            if let Some(ship) = self.ships.iter_mut().find(|s| (s.at - b.at).len() < s.radius() + 2.0) {
                 ship.hp = ship.hp.saturating_sub(1);
                 ship.flash = 4;
-                self.sound(Sfx::Clink);
                 return false;
             }
             // Missiles can be shot down.

@@ -1,7 +1,8 @@
-//! Sound effects: made from scratch at startup, mixed on a separate thread and
+//! Music and sound effects: synthesized, mixed on a separate thread and
 //! streamed to `aplay`, which the stock firmware includes. If anything about
 //! audio fails, the game just carries on silently.
 
+use crate::music::Music;
 use std::f32::consts::TAU;
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -13,13 +14,12 @@ const RATE: u32 = 48_000;
 /// Samples mixed at a time: 5 ms.
 const CHUNK: usize = 240;
 const VOLUME: f32 = 0.6;
+const MUSIC_VOLUME: f32 = 0.45;
 /// How many copies of one effect may sound at once.
 const COPIES: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sfx {
-    Shoot,
-    Clink,
     Explode,
     BossExplode,
     Hurt,
@@ -36,8 +36,8 @@ pub enum Sfx {
 }
 use Sfx::*;
 
-pub const ALL: [Sfx; 15] = [
-    Shoot, Clink, Explode, BossExplode, Hurt, GameOver, AlienShot, Missile, BombBurst, LaserWarning, Laser,
+pub const ALL: [Sfx; 13] = [
+    Explode, BossExplode, Hurt, GameOver, AlienShot, Missile, BombBurst, LaserWarning, Laser,
     Tractor, WaveStart, WaveClear, Pause,
 ];
 
@@ -57,8 +57,6 @@ type Note = (Wave, f32, f32, f32, f32);
 /// The notes of each effect, played one after the other. Edit to taste.
 fn notes(sfx: Sfx) -> &'static [Note] {
     match sfx {
-        Shoot => &[(Square, 0.05, 1300.0, 500.0, 0.10)],
-        Clink => &[(Square, 0.03, 2100.0, 1700.0, 0.10)],
         Explode => &[(Noise, 0.35, 5000.0, 400.0, 0.55)],
         BossExplode => &[(Noise, 0.25, 7000.0, 1500.0, 0.8), (Noise, 0.9, 3000.0, 200.0, 0.9)],
         Hurt => &[(Saw, 0.18, 520.0, 160.0, 0.5)],
@@ -118,11 +116,20 @@ struct Mixer {
     effects: Vec<Vec<f32>>,
     /// (effect, next sample)
     playing: Vec<(usize, usize)>,
+    music: Music,
+    /// Current and wanted loudness of the music, 0.0..=1.0.
+    level: f32,
+    wanted_level: f32,
+}
+
+enum Request {
+    Effect(Sfx),
+    MusicLevel(f32),
 }
 
 impl Mixer {
     fn new() -> Self {
-        Mixer { effects: ALL.map(render).into(), playing: Vec::new() }
+        Mixer { effects: ALL.map(render).into(), playing: Vec::new(), music: Music::new(), level: 0.0, wanted_level: 0.0 }
     }
 
     fn start(&mut self, sfx: Sfx) {
@@ -144,8 +151,14 @@ impl Mixer {
                 sum += self.effects[*id].get(*at).copied().unwrap_or(0.0);
                 *at += 1;
             }
+            sum *= VOLUME;
+            // Change loudness gradually. At zero the music waits.
+            self.level += (self.wanted_level - self.level).clamp(-0.0001, 0.0001);
+            if self.level > 0.0 {
+                sum += self.music.next() * self.level * MUSIC_VOLUME;
+            }
             // tanh squashes loud moments instead of clipping them.
-            let sample = (((sum * VOLUME).tanh() * i16::MAX as f32) as i16).to_le_bytes();
+            let sample = ((sum.tanh() * i16::MAX as f32) as i16).to_le_bytes();
             *frame = [sample[0], sample[1], sample[0], sample[1]];
         }
         self.playing.retain(|&(id, at)| at < self.effects[id].len());
@@ -154,7 +167,7 @@ impl Mixer {
 }
 
 pub struct Audio {
-    player: Option<(Child, Sender<Sfx>)>,
+    player: Option<(Child, Sender<Request>)>,
 }
 
 impl Audio {
@@ -163,7 +176,7 @@ impl Audio {
         Audio { player }
     }
 
-    fn start() -> std::io::Result<(Child, Sender<Sfx>)> {
+    fn start() -> std::io::Result<(Child, Sender<Request>)> {
         let mut child = Command::new("aplay")
             .args(["-q", "-t", "raw", "-f", "S16_LE", "-c", "2", "-r", &RATE.to_string()])
             .args(["--buffer-time=50000", "--period-time=10000", "-"])
@@ -178,8 +191,17 @@ impl Audio {
 
     /// Never waits, whatever state the audio is in.
     pub fn play(&self, sfx: Sfx) {
+        self.send(Request::Effect(sfx));
+    }
+
+    /// Fades the music to a loudness of 0.0 (off, as at first) to 1.0.
+    pub fn music(&self, level: f32) {
+        self.send(Request::MusicLevel(level));
+    }
+
+    fn send(&self, request: Request) {
         if let Some((_, sender)) = &self.player {
-            let _ = sender.send(sfx);
+            let _ = sender.send(request);
         }
     }
 }
@@ -203,12 +225,13 @@ impl Drop for Audio {
 }
 
 /// Runs on its own thread. `aplay` sets the pace by how fast it reads.
-fn stream(mut pipe: ChildStdin, requests: Receiver<Sfx>) {
+fn stream(mut pipe: ChildStdin, requests: Receiver<Request>) {
     let mut mixer = Mixer::new();
     loop {
         loop {
             match requests.try_recv() {
-                Ok(sfx) => mixer.start(sfx),
+                Ok(Request::Effect(sfx)) => mixer.start(sfx),
+                Ok(Request::MusicLevel(level)) => mixer.wanted_level = level,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }

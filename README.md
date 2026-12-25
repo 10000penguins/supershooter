@@ -31,6 +31,7 @@ If it does not start, look at `Roms/APPS/supershooter/log.txt` on the card.
     cargo run
     cargo test
     cargo run -- --sounds   # hear every effect
+    cargo run -- --music music.wav   # save the soundtrack
     cargo run -- --screenshot out.ppm 8 500   # wave 8 after 500 frames
 
 Sound needs `aplay`, which the handheld has. On Ubuntu or WSL:
@@ -42,6 +43,7 @@ Sound needs `aplay`, which the handheld has. On Ubuntu or WSL:
 - `src/ragdoll.rs` - the hero's physics.
 - `src/game.rs` - rules: hits, health, score, waves.
 - `src/audio.rs` - sound effects, made in code; edit the `notes` table.
+- `src/music.rs` - the soundtrack, an original techno loop; edit its note tables.
 - `src/scene.rs` - what everything looks like. `src/canvas.rs` - drawing tools.
 - `src/main.rs` - 60 Hz loop.
 - `src/handheld.rs` - `/dev/fb0` screen and `/dev/input/js*` controls.

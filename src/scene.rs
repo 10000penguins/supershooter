@@ -27,7 +27,7 @@ pub fn draw(c: &mut Canvas, g: &Game) {
         ship(c, s);
     }
     for b in &g.bullets {
-        c.line(b.at, b.at - b.velocity, 3.0, 0xffe45c);
+        c.line(b.at, b.at - b.velocity * 0.4, 2.0, 0xffe45c);
     }
     hero(c, g);
     for s in &g.shots {

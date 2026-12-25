@@ -125,7 +125,7 @@ impl Ship {
     }
 
     pub fn points(&self) -> u32 {
-        self.max_hp * 10
+        self.max_hp * 3
     }
 
     /// Frames since the ship was in position; `None` while still arriving.
@@ -284,11 +284,11 @@ pub fn spawn(wave: u32) -> Vec<Ship> {
 
     let ship = |kind, home, delay: usize| {
         let base = match kind {
-            Dart => 7,
-            Fan | Bomber => 12,
-            Lancer | Hive | Tractor => 15,
-            Spinner => 18,
-            Mothership => 60 + 3 * wave,
+            Dart => 24,
+            Fan | Bomber => 42,
+            Lancer | Hive | Tractor => 52,
+            Spinner => 63,
+            Mothership => 200 + 10 * wave,
         };
         let hp = base + base * tier / 2;
         let at = v(-100.0, -100.0);
