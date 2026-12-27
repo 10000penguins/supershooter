@@ -7,5 +7,9 @@ pub struct Controls {
     pub dy: f32,
     pub brace: bool,
     pub start: bool,
+    /// Choose something in a menu.
+    pub confirm: bool,
+    /// Leave a menu.
+    pub back: bool,
     pub quit: bool,
 }

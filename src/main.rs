@@ -1,4 +1,5 @@
 mod aliens;
+mod app;
 mod audio;
 mod canvas;
 mod game;
@@ -11,6 +12,7 @@ mod music;
 mod platform;
 mod ragdoll;
 mod scene;
+mod scores;
 mod vec2;
 
 #[cfg(not(target_arch = "aarch64"))]
@@ -18,10 +20,11 @@ use desktop::Platform;
 #[cfg(target_arch = "aarch64")]
 use handheld::Platform;
 
+use app::App;
 use audio::Audio;
 use canvas::Canvas;
-use game::{Game, Input, State};
-use scene::draw;
+use game::{Game, Input};
+use scores::Scores;
 use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
@@ -46,8 +49,7 @@ fn play() -> Result<(), String> {
     let mut platform = Platform::new()?;
     let audio = Audio::new();
     let mut canvas = Canvas::new();
-    let mut game = Game::new();
-    let mut start_was_down = false;
+    let mut app = App::new(Scores::load());
     let mut frame_start = Instant::now();
 
     // One game step per frame. If a frame ever takes too long the game slows
@@ -57,19 +59,15 @@ fn play() -> Result<(), String> {
         if c.quit {
             return Ok(());
         }
-        let start = c.start && !start_was_down;
-        start_was_down = c.start;
-        game.step(Input { dx: c.dx, dy: c.dy, brace: c.brace, start });
-        for &sfx in &game.sounds {
+        app.step(c);
+        if app.quit {
+            return Ok(());
+        }
+        for &sfx in &app.sounds {
             audio.play(sfx);
         }
-
-        audio.music(match game.state {
-            State::Playing => 1.0,
-            State::Paused => 0.25,
-            State::GameOver => 0.5,
-        });
-        draw(&mut canvas, &game);
+        audio.music(app.music());
+        scene::draw_app(&mut canvas, &app);
         platform.present(&canvas)?;
 
         // Normally `present` has waited for the display. If it returned clearly
@@ -121,7 +119,7 @@ fn screenshot(path: &str, wave: u32, frames: u32) -> Result<(), String> {
     for t in 0..frames {
         let dx = if t / 40 % 2 == 0 { 1.0 } else { -1.0 };
         game.step(Input { dx, ..Default::default() });
-        draw(&mut canvas, &game);
+        scene::draw_game(&mut canvas, &game);
     }
     println!("{frames} frames, {:.2} ms each", begin.elapsed().as_secs_f32() * 1000.0 / frames.max(1) as f32);
     canvas.save_ppm(path).map_err(|e| format!("{path}: {e}"))

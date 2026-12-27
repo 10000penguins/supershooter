@@ -1,17 +1,95 @@
 //! Draws the game.
 
 use crate::aliens::{Beam, Kind, Ship, ShotKind};
+use crate::app::{App, MENU, OVER_FRAMES, Screen};
 use crate::canvas::Canvas;
 use crate::game::{FLOOR, Game, H, MAX_HEALTH, State, W};
 use crate::ragdoll::{BONES, HANDS, HEAD, HEAD_RADIUS, NECK};
+use crate::scores::{TOP, VERSION};
 use crate::vec2::{Vec2, v};
 
 const SKY: u32 = 0x0b1220;
 const SKIN: u32 = 0xf4ead0;
 const GLOVE: u32 = 0xff8a3c;
 const WHITE: u32 = 0xffffff;
+const GOLD: u32 = 0xffe45c;
+const GREY: u32 = 0x8a94a8;
 
-pub fn draw(c: &mut Canvas, g: &Game) {
+pub fn draw_app(c: &mut Canvas, app: &App) {
+    let middle = W / 2.0;
+    let blink = (app.frame / 25).is_multiple_of(2);
+    match &app.screen {
+        Screen::Playing => draw_game(c, &app.game),
+        Screen::Title { item } => {
+            world(c, &app.game);
+            c.text("SUPERSHOOTER", middle + 4.0, 74.0, 11.0, 0.5, 0x8a3a20);
+            c.text("SUPERSHOOTER", middle, 70.0, 11.0, 0.5, GOLD);
+            for (i, line) in MENU.iter().enumerate() {
+                let (chosen, y) = (i == *item, 190.0 + i as f32 * 36.0);
+                c.text(line, middle, y, 5.0, 0.5, if chosen { WHITE } else { 0x5a6c90 });
+                if chosen {
+                    let side = line.len() as f32 * 10.0 + 24.0;
+                    c.text(">", middle - side, y, 5.0, 0.5, GLOVE);
+                    c.text("<", middle + side, y, 5.0, 0.5, GLOVE);
+                }
+            }
+            c.text(&format!("VERSION {VERSION}"), 8.0, H - 15.0, 2.0, 0.0, GREY);
+            c.text(&format!("BEST {}", app.scores.best()), W - 10.0, H - 15.0, 2.0, 1.0, GREY);
+        }
+        Screen::Entry { cursor } => {
+            world(c, &app.game);
+            c.tint(0x000000, 170);
+            c.text("NEW HIGH SCORE!", middle, 70.0, 7.0, 0.5, GOLD);
+            c.text(&app.game.score.to_string(), middle, 125.0, 8.0, 0.5, WHITE);
+            for (i, &letter) in app.name.iter().enumerate() {
+                let x = middle + (i as f32 - 1.0) * 80.0;
+                let chosen = i == *cursor;
+                let color = if chosen { GOLD } else { WHITE };
+                c.text(std::str::from_utf8(&[letter]).unwrap_or(" "), x, 220.0, 14.0, 0.5, color);
+                if !chosen || blink {
+                    c.rect(x, 302.0, 50.0, 5.0, color);
+                }
+            }
+            c.text("UP DOWN: LETTER   LEFT RIGHT: MOVE", middle, 350.0, 3.0, 0.5, GREY);
+            c.text("START: SAVE", middle, 375.0, 3.0, 0.5, GREY);
+        }
+        Screen::Scores { page, new } => {
+            sky(c);
+            c.text("HIGH SCORES", middle, 28.0, 8.0, 0.5, GOLD);
+            let version = app.version(*page);
+            let line = if app.scores.versions().len() > 1 {
+                format!("< VERSION {version} >")
+            } else {
+                format!("VERSION {version}")
+            };
+            c.text(&line, middle, 82.0, 4.0, 0.5, GLOVE);
+            let row = |c: &mut Canvas, y, scale, color, cells: [&str; 4]| {
+                for (cell, (x, align)) in cells.iter().zip([(110.0, 1.0), (140.0, 0.0), (400.0, 1.0), (540.0, 1.0)]) {
+                    c.text(cell, x, y, scale, align, color);
+                }
+            };
+            row(c, 118.0, 3.0, GREY, ["", "NAME", "SCORE", "WAVE"]);
+            let list = app.scores.list(&version);
+            for (i, e) in list.iter().enumerate().take(TOP) {
+                let is_new = *new == Some(i);
+                let color = if is_new && blink { GLOVE } else if i == 0 { GOLD } else { WHITE };
+                let cells = [&(i + 1).to_string(), &e.name, &e.score.to_string(), &e.reached];
+                row(c, 142.0 + i as f32 * 28.0, 4.0, color, cells.map(|s| s as &str));
+            }
+            if list.is_empty() {
+                c.text("NO SCORES YET", middle, 240.0, 5.0, 0.5, GREY);
+            }
+            c.text("A OR B: BACK", middle, H - 15.0, 2.0, 0.5, GREY);
+        }
+    }
+}
+
+pub fn draw_game(c: &mut Canvas, g: &Game) {
+    world(c, g);
+    hud(c, g);
+}
+
+fn sky(c: &mut Canvas) {
     c.clear(SKY);
     for i in 0..40u32 {
         let (x, y) = ((i * 197 % 640) as f32, (i * 113 % 440) as f32);
@@ -19,12 +97,32 @@ pub fn draw(c: &mut Canvas, g: &Game) {
     }
     c.rect(W / 2.0, (FLOOR + H) / 2.0 + 2.0, W, H - FLOOR, 0x2a3b34);
     c.rect(W / 2.0, FLOOR + 3.0, W, 2.0, 0x5f8a6c);
+}
+
+/// Everything but the numbers.
+fn world(c: &mut Canvas, g: &Game) {
+    sky(c);
 
     for s in &g.ships {
         beam(c, s, g.frame);
     }
+    let boss = g.ships.iter().find(|s| s.is_boss()).map(|s| s.at);
     for s in &g.ships {
+        // Modules sit on arms sticking out of the boss.
+        if let (Some(_), Some(boss)) = (s.mount, boss) {
+            c.line(boss, s.at, 12.0, 0x3a4256);
+        }
+    }
+    for s in &g.ships {
+        if s.mount.is_some() {
+            c.circle(s.at.x, s.at.y, s.radius() + 5.0, 0x4a5268);
+        }
         ship(c, s);
+    }
+    for s in &g.ships {
+        if let Some(radius) = s.shield() {
+            shield(c, s.at, radius, g.frame);
+        }
     }
     for b in &g.bullets {
         c.line(b.at, b.at - b.velocity * 0.4, 2.0, 0xffe45c);
@@ -32,9 +130,24 @@ pub fn draw(c: &mut Canvas, g: &Game) {
     hero(c, g);
     for s in &g.shots {
         match s.kind {
-            ShotKind::Bolt => {
-                c.circle(s.at.x, s.at.y, 5.0, 0xff4f7a);
+            ShotKind::Bolt | ShotKind::Snake => {
+                let color = if s.kind == ShotKind::Bolt { 0xff4f7a } else { 0x30d0c0 };
+                c.circle(s.at.x, s.at.y, 5.0, color);
                 c.circle(s.at.x, s.at.y, 2.5, WHITE);
+            }
+            ShotKind::Orb => {
+                let pulse = (s.fuse as f32 * 0.4).sin();
+                c.circle(s.at.x, s.at.y, 11.0 + pulse, 0xf08020);
+                c.circle(s.at.x, s.at.y, 6.0 - pulse, 0xffe8a0);
+            }
+            ShotKind::Mine => {
+                for i in 0..4 {
+                    let d = Vec2::from_angle(s.fuse as f32 * 0.03 + i as f32 * 0.785) * 11.0;
+                    c.line(s.at - d, s.at + d, 2.5, 0xa0a8b8);
+                }
+                c.circle(s.at.x, s.at.y, 7.0, 0x505a70);
+                let lit = if s.fuse < 60 { s.fuse / 3 % 2 == 0 } else { s.fuse / 20 % 2 == 0 };
+                c.circle(s.at.x, s.at.y, 3.0, if lit { 0xff4040 } else { 0x702020 });
             }
             ShotKind::Bomb => {
                 c.circle(s.at.x, s.at.y, 8.0, 0x8a94a8);
@@ -51,7 +164,20 @@ pub fn draw(c: &mut Canvas, g: &Game) {
     for s in &g.sparks {
         c.rect(s.at.x, s.at.y, 3.0, 3.0, s.color);
     }
-    hud(c, g);
+    for p in &g.popups {
+        let color = if p.points < 0 { 0xff6a5a } else { 0x7dffb0 };
+        c.text(&format!("{:+}", p.points), p.at.x, p.at.y, 2.0, 0.5, color);
+    }
+}
+
+/// A flickering bubble, drawn as a ring of short strokes.
+fn shield(c: &mut Canvas, at: Vec2, radius: f32, frame: u32) {
+    const PARTS: u32 = 28;
+    let point = |i: u32| at + Vec2::from_angle(i as f32 * std::f32::consts::TAU / PARTS as f32) * radius;
+    for i in 0..PARTS {
+        let bright = (i + frame / 4) % 7 < 2;
+        c.line(point(i), point(i + 1), 3.0, if bright { 0xd0f4ff } else { 0x3c90c8 });
+    }
 }
 
 fn hero(c: &mut Canvas, g: &Game) {
@@ -87,8 +213,6 @@ fn hero(c: &mut Canvas, g: &Game) {
 }
 
 fn beam(c: &mut Canvas, s: &Ship, frame: u32) {
-    let (x, top) = (s.at.x, s.at.y);
-    let (middle, height) = ((top + FLOOR) / 2.0, (FLOOR - top).max(0.0));
     let width = s.beam_reach() * 2.0;
     match s.beam() {
         Some(Beam::LaserWarning) if (frame / 4).is_multiple_of(2) => c.beam(s.at, s.beam_end(), 2.0, 0xff5050),
@@ -97,23 +221,29 @@ fn beam(c: &mut Canvas, s: &Ship, frame: u32) {
             c.beam(s.at, s.beam_end(), width * 0.5, 0xffd0d0);
         }
         Some(Beam::Tractor) => {
-            for i in 0..12 {
-                let t = (i as f32 * 40.0 - frame as f32 * 2.0).rem_euclid(480.0);
-                if t < height {
-                    c.rect(x, top + t, width, 3.0, 0x4fd07a);
-                }
+            // Rungs travel up the beam, towards the ship.
+            let ahead = Vec2::from_angle(s.aim);
+            let side = v(ahead.y, -ahead.x) * (width / 2.0);
+            let length = (s.beam_end() - s.at).len();
+            let mut t = 40.0 - (frame % 20) as f32 * 2.0;
+            while t < length {
+                let middle = s.at + ahead * t;
+                c.beam(middle - side, middle + side, 3.0, 0x4fd07a);
+                t += 40.0;
             }
-            for side in [-1.0, 1.0] {
-                c.rect(x + side * width / 2.0, middle, 2.0, height, 0x2f7a4a);
-            }
+            c.beam(s.at + side, s.beam_end() + side, 2.0, 0x2f7a4a);
+            c.beam(s.at - side, s.beam_end() - side, 2.0, 0x2f7a4a);
         }
+        None if (frame / 4).is_multiple_of(2) && s.winding_up() => c.beam(s.at, s.beam_end(), 2.0, 0xffa030),
         _ => {}
     }
 }
 
 fn ship(c: &mut Canvas, s: &Ship) {
-    let hue = |color| if s.flash > 0 { WHITE } else { color };
-    let p = |x: f32, y: f32| s.at + v(x, y);
+    let hue = |color| if s.flash > 6 { WHITE } else { color };
+    // Drawn pointing along its aim, which is down for most.
+    let ahead = Vec2::from_angle(s.aim);
+    let p = |x: f32, y: f32| s.at + ahead * y + v(ahead.y, -ahead.x) * x;
     let mut line = |a: Vec2, b: Vec2, w: f32, color| c.line(a, b, w, hue(color));
     match s.kind {
         Kind::Dart => {
@@ -133,9 +263,6 @@ fn ship(c: &mut Canvas, s: &Ship) {
             line(p(0.0, 6.0), p(0.0, 10.0), 12.0, 0x20281a);
         }
         Kind::Lancer => {
-            // Drawn pointing along its aim.
-            let ahead = Vec2::from_angle(s.aim);
-            let p = |x: f32, y: f32| s.at + ahead * y + v(ahead.y, -ahead.x) * x;
             line(p(0.0, -18.0), p(0.0, 18.0), 9.0, 0xe04858);
             line(p(-18.0, -10.0), p(0.0, -2.0), 6.0, 0x98283c);
             line(p(18.0, -10.0), p(0.0, -2.0), 6.0, 0x98283c);
@@ -170,10 +297,74 @@ fn ship(c: &mut Canvas, s: &Ship) {
                 let lit = (s.age / 8 + i).rem_euclid(5) == 0;
                 line(p(i as f32 * 14.0, 6.0), p(i as f32 * 14.0, 6.0), 7.0, if lit { 0xfff080 } else { 0x9a5c3c });
             }
-            let width = 90.0 * s.hp as f32 / s.max_hp as f32;
-            c.rect(s.at.x, s.at.y - 42.0, 90.0, 5.0, 0x30264e);
-            c.rect(s.at.x - (90.0 - width) / 2.0, s.at.y - 42.0, width, 5.0, 0xff5078);
         }
+        Kind::Weaver => {
+            for (x, y) in [(-16.0, -6.0), (-6.0, 4.0), (6.0, -4.0), (16.0, 6.0)] {
+                line(p(x, y), p(x, y), 13.0, 0x1f9c90);
+            }
+            line(p(-16.0, -6.0), p(-6.0, 4.0), 5.0, 0x30d0c0);
+            line(p(-6.0, 4.0), p(6.0, -4.0), 5.0, 0x30d0c0);
+            line(p(6.0, -4.0), p(16.0, 6.0), 5.0, 0x30d0c0);
+            line(p(0.0, 0.0), p(0.0, 0.0), 6.0, 0xe0fffa);
+        }
+        Kind::Stalker => {
+            line(p(0.0, 18.0), p(0.0, -10.0), 9.0, 0xffa030);
+            line(p(0.0, 2.0), p(-17.0, -15.0), 5.0, 0xc05a18);
+            line(p(0.0, 2.0), p(17.0, -15.0), 5.0, 0xc05a18);
+            line(p(-4.0, 8.0), p(-4.0, 8.0), 4.0, 0x301000);
+            line(p(4.0, 8.0), p(4.0, 8.0), 4.0, 0x301000);
+        }
+        Kind::Sower => {
+            line(p(-16.0, -8.0), p(16.0, -8.0), 12.0, 0x5c6a88);
+            for x in [-13.0, 0.0, 13.0] {
+                line(p(x, -4.0), p(x, 10.0), 8.0, 0x8a98b8);
+                line(p(x, 12.0), p(x, 12.0), 5.0, 0xff4040);
+            }
+        }
+        Kind::Splitter => {
+            line(p(-9.0, 0.0), p(-9.0, 0.0), 22.0, 0xb85a10);
+            line(p(9.0, 0.0), p(9.0, 0.0), 22.0, 0xb85a10);
+            line(p(0.0, -14.0), p(0.0, 14.0), 4.0, 0xffe8a0);
+            line(p(-9.0, 0.0), p(-9.0, 0.0), 9.0, 0xf0a040);
+            line(p(9.0, 0.0), p(9.0, 0.0), 9.0, 0xf0a040);
+        }
+        Kind::Warden => {
+            line(p(0.0, -16.0), p(17.0, 0.0), 6.0, 0x3c90c8);
+            line(p(17.0, 0.0), p(0.0, 16.0), 6.0, 0x3c90c8);
+            line(p(0.0, 16.0), p(-17.0, 0.0), 6.0, 0x3c90c8);
+            line(p(-17.0, 0.0), p(0.0, -16.0), 6.0, 0x3c90c8);
+            line(p(0.0, 0.0), p(0.0, 0.0), 14.0, 0xd0f4ff);
+        }
+        Kind::Dreadnought => {
+            line(p(-44.0, -6.0), p(44.0, -6.0), 40.0, 0x6a3440);
+            line(p(-24.0, 16.0), p(24.0, 16.0), 44.0, 0x8c4450);
+            line(p(-52.0, -26.0), p(-30.0, -40.0), 10.0, 0xb86470);
+            line(p(52.0, -26.0), p(30.0, -40.0), 10.0, 0xb86470);
+            for x in [-30.0, 0.0, 30.0] {
+                line(p(x, -14.0), p(x, -14.0), 13.0, 0x2c1218);
+                line(p(x, -14.0), p(x, -14.0), 6.0, if s.rage { 0xff5030 } else { 0xffc85a });
+            }
+            line(p(0.0, 26.0), p(0.0, 34.0), 20.0, 0x2c1218);
+        }
+        Kind::Overlord => {
+            line(p(-50.0, -10.0), p(50.0, -10.0), 52.0, 0x2c5a4c);
+            line(p(0.0, -20.0), p(0.0, 22.0), 88.0, 0x3a7a66);
+            for side in [-1.0, 1.0] {
+                line(p(side * 40.0, -40.0), p(side * 66.0, -64.0), 9.0, 0x62b89c);
+                line(p(side * 66.0, -64.0), p(side * 54.0, -84.0), 7.0, 0x62b89c);
+            }
+            // One great eye that follows the clock, red with rage.
+            let look = (s.age as f32 * 0.03).sin() * 9.0;
+            line(p(-16.0, 6.0), p(16.0, 6.0), 36.0, 0xe8f4e0);
+            line(p(look, 8.0), p(look, 8.0), 24.0, if s.rage { 0xe02020 } else { 0xd09020 });
+            line(p(look, 8.0), p(look, 8.0), 10.0, 0x101810);
+        }
+    }
+    if s.is_boss() {
+        let (full, top) = (s.radius() * 2.2, s.at.y - s.radius() - 8.0);
+        let width = full * s.hp as f32 / s.max_hp as f32;
+        c.rect(s.at.x, top, full + 4.0, 9.0, 0x30264e);
+        c.rect(s.at.x - (full - width) / 2.0, top, width, 5.0, 0xff5078);
     }
 }
 
@@ -181,7 +372,8 @@ fn hud(c: &mut Canvas, g: &Game) {
     let width = 150.0 * g.health as f32 / MAX_HEALTH as f32;
     c.rect(87.0, H - 9.0, 154.0, 12.0, 0x101810);
     c.rect(12.0 + width / 2.0, H - 9.0, width, 8.0, if g.health > 30 { 0x58d878 } else { 0xff5040 });
-    c.text(&g.score.to_string(), W - 10.0, H - 15.0, 2.0, 1.0, WHITE);
+    c.text(&g.score.to_string(), W - 8.0, 8.0, 4.0, 1.0, if g.best > 0 && g.score > g.best { GOLD } else { WHITE });
+    c.text(&format!("BEST {}", g.best.max(g.score)), W - 10.0, H - 15.0, 2.0, 1.0, GREY);
     let wave = format!("WAVE {}", g.wave);
     c.text(&wave, W / 2.0, H - 15.0, 2.0, 0.5, WHITE);
 
@@ -190,11 +382,21 @@ fn hud(c: &mut Canvas, g: &Game) {
         State::Playing => {}
         State::Paused => {
             c.tint(0x000000, 150);
-            c.text("PAUSED", W / 2.0, 200.0, 8.0, 0.5, WHITE);
+            c.text("PAUSED", W / 2.0, 170.0, 8.0, 0.5, WHITE);
+            c.text("START: CONTINUE", W / 2.0, 235.0, 4.0, 0.5, GREY);
+            c.text("B: GIVE UP", W / 2.0, 265.0, 4.0, 0.5, GREY);
         }
         State::GameOver => {
             c.text("GAME OVER", W / 2.0, 170.0, 8.0, 0.5, 0xff6a5a);
-            c.text("PRESS START", W / 2.0, 230.0, 4.0, 0.5, WHITE);
+            c.text(&format!("SCORE {}", g.score), W / 2.0, 225.0, 5.0, 0.5, WHITE);
         }
+        State::Won => {
+            c.text("CONGRATULATIONS!", W / 2.0, 120.0, 9.0, 0.5, GOLD);
+            c.text("YOU WON!", W / 2.0, 180.0, 8.0, 0.5, WHITE);
+            c.text(&format!("SCORE {}", g.score), W / 2.0, 235.0, 5.0, 0.5, WHITE);
+        }
+    }
+    if g.over_for >= OVER_FRAMES {
+        c.text("PRESS START", W / 2.0, 275.0, 4.0, 0.5, GREY);
     }
 }

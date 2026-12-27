@@ -296,6 +296,8 @@ impl Pad {
             dy: (self.stick[1] + self.dpad[1]).clamp(-1.0, 1.0),
             brace: b(btn::A) || b(btn::B) || b(btn::L1) || b(btn::R1),
             start: b(btn::START),
+            confirm: b(btn::A),
+            back: b(btn::B),
             quit: b(btn::MENU) || b(btn::MENU_HOLD) || (b(btn::START) && b(btn::SELECT)),
         }
     }

@@ -23,6 +23,8 @@ impl Platform {
             dy: axis(Key::Up, Key::Down),
             brace: key(Key::LeftShift),
             start: key(Key::Enter),
+            confirm: key(Key::Space),
+            back: key(Key::Backspace),
             quit: key(Key::Escape) || !self.window.is_open(),
         }
     }

@@ -33,12 +33,13 @@ pub enum Sfx {
     WaveStart,
     WaveClear,
     Pause,
+    Win,
 }
 use Sfx::*;
 
-pub const ALL: [Sfx; 13] = [
+pub const ALL: [Sfx; 14] = [
     Explode, BossExplode, Hurt, GameOver, AlienShot, Missile, BombBurst, LaserWarning, Laser,
-    Tractor, WaveStart, WaveClear, Pause,
+    Tractor, WaveStart, WaveClear, Pause, Win,
 ];
 
 #[derive(Clone, Copy)]
@@ -76,6 +77,14 @@ fn notes(sfx: Sfx) -> &'static [Note] {
             (Square, 0.08, 523.0, 523.0, 0.25),
             (Square, 0.08, 698.0, 698.0, 0.25),
             (Square, 0.25, 932.0, 932.0, 0.25),
+        ],
+        Win => &[
+            (Square, 0.12, 659.0, 659.0, 0.3),
+            (Square, 0.12, 784.0, 784.0, 0.3),
+            (Square, 0.12, 659.0, 659.0, 0.3),
+            (Square, 0.12, 988.0, 988.0, 0.3),
+            (Square, 0.12, 880.0, 880.0, 0.3),
+            (Square, 0.7, 1319.0, 1319.0, 0.35),
         ],
         Pause => &[(Sine, 0.08, 600.0, 600.0, 0.3)],
     }

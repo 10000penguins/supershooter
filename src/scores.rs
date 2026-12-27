@@ -1,0 +1,171 @@
+//! The high scores, kept in a small text file next to the program. Every
+//! balance version has its own list, so that rebalancing the game never makes
+//! old scores unbeatable, and never erases them either.
+
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+/// Major and minor version from Cargo.toml. Raise the minor version whenever
+/// scores stop being comparable; the patch number does not matter here.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
+/// Entries kept for each version.
+pub const TOP: usize = 10;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub version: String,
+    pub name: String,
+    pub score: u32,
+    /// The wave reached, or "WON".
+    pub reached: String,
+}
+
+pub struct Scores {
+    entries: Vec<Entry>,
+    /// `None` if the file cannot be used: scores then last until you quit.
+    path: Option<PathBuf>,
+}
+
+impl Scores {
+    /// Loads the scores from next to the program.
+    pub fn load() -> Self {
+        let path = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("scores.txt")));
+        match path {
+            Some(path) => Self::load_from(&path),
+            None => Scores { entries: vec![], path: None },
+        }
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let (text, path) = match fs::read_to_string(path) {
+            Ok(text) => (text, Some(path.to_path_buf())),
+            Err(e) if e.kind() == ErrorKind::NotFound => (String::new(), Some(path.to_path_buf())),
+            Err(e) => {
+                // Do not overwrite scores that we could not read.
+                println!("scores will not be saved: {}: {e}", path.display());
+                (String::new(), None)
+            }
+        };
+        let entries = text.lines().filter_map(parse).collect();
+        Scores { entries, path }
+    }
+
+    /// Best first.
+    pub fn list(&self, version: &str) -> Vec<&Entry> {
+        self.entries.iter().filter(|e| e.version == version).collect()
+    }
+
+    pub fn best(&self) -> u32 {
+        self.list(VERSION).first().map_or(0, |e| e.score)
+    }
+
+    /// The current version, then the others that have scores, newest first.
+    pub fn versions(&self) -> Vec<String> {
+        let mut others: Vec<String> = self.entries.iter().map(|e| e.version.clone()).collect();
+        others.retain(|v| v != VERSION);
+        others.sort_by_key(|v| std::cmp::Reverse(v.split('.').map(|n| n.parse().unwrap_or(0)).collect::<Vec<u32>>()));
+        others.dedup();
+        others.insert(0, VERSION.to_string());
+        others
+    }
+
+    /// Whether a score makes it onto the list of the current version.
+    pub fn qualifies(&self, score: u32) -> bool {
+        let list = self.list(VERSION);
+        score > 0 && (list.len() < TOP || list.last().is_some_and(|last| score > last.score))
+    }
+
+    /// Adds a score and saves. Returns its position on the list, from 0.
+    pub fn add(&mut self, name: &str, score: u32, reached: String) -> usize {
+        // Below equal scores: whoever was first stays ahead.
+        let rank = self.list(VERSION).iter().filter(|e| e.score >= score).count();
+        self.entries.push(Entry { version: VERSION.into(), name: name.into(), score, reached });
+        // Stable, so equal scores keep their order.
+        self.entries.sort_by_key(|e| std::cmp::Reverse(e.score));
+        let mut kept = 0;
+        self.entries.retain(|e| {
+            kept += (e.version == VERSION) as usize;
+            e.version != VERSION || kept <= TOP
+        });
+        if let Err(e) = self.save() {
+            println!("cannot save scores: {e}");
+        }
+        rank
+    }
+
+    /// Writes a new file, then swaps it in, so that losing power halfway cannot
+    /// destroy the old scores.
+    fn save(&self) -> std::io::Result<()> {
+        let Some(path) = &self.path else { return Ok(()) };
+        let mut text = String::new();
+        for e in &self.entries {
+            text += &format!("{}\t{}\t{}\t{}\n", e.version, e.name, e.score, e.reached);
+        }
+        let new = path.with_extension("new");
+        let mut file = File::create(&new)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&new, path)
+    }
+}
+
+/// One line: version, name, score and wave, separated by tabs.
+fn parse(line: &str) -> Option<Entry> {
+    let mut parts = line.split('\t').map(str::to_string);
+    let (version, name) = (parts.next()?, parts.next()?);
+    let score = parts.next()?.parse().ok()?;
+    Some(Entry { version, name, score, reached: parts.next()? })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temporary(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("supershooter-{}-{name}.txt", std::process::id()));
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn keeps_the_best_and_survives_a_restart() {
+        let path = temporary("best");
+        let mut s = Scores::load_from(&path);
+        assert!(s.qualifies(1) && !s.qualifies(0));
+        for i in 1..=12 {
+            s.add("ABC", i * 100, i.to_string());
+        }
+        assert_eq!(s.add("NEW", 1000, "7".into()), 3, "below the equal score");
+        let s = Scores::load_from(&path);
+        let scores: Vec<u32> = s.list(VERSION).iter().map(|e| e.score).collect();
+        assert_eq!(scores, [1200, 1100, 1000, 1000, 900, 800, 700, 600, 500, 400]);
+        assert_eq!((s.list(VERSION)[3].name.as_str(), s.best()), ("NEW", 1200));
+        assert!(!s.qualifies(400) && s.qualifies(401));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn versions_have_separate_lists() {
+        let path = temporary("versions");
+        fs::write(&path, "0.0\tOLD\t999999\tWON\nrubbish\n0.10\tTEN\t5\t1\n0.0\tTWO\tx\t1\n").unwrap();
+        let mut s = Scores::load_from(&path);
+        assert!(s.qualifies(10), "old scores do not count");
+        assert_eq!(s.add("ME", 10, "1".into()), 0);
+        assert_eq!(s.versions(), [VERSION, "0.10", "0.0"]);
+        let s = Scores::load_from(&path);
+        assert_eq!((s.list("0.0")[0].score, s.list(VERSION)[0].score), (999_999, 10));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn unreadable_scores_are_never_overwritten() {
+        let path = temporary("broken");
+        fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        let mut s = Scores::load_from(&path);
+        s.add("ME", 10, "1".into());
+        assert_eq!(s.best(), 10);
+        assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, 0x00]);
+        fs::remove_file(path).unwrap();
+    }
+}

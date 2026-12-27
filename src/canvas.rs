@@ -57,12 +57,31 @@ impl Canvas {
         let (left, right) = span((a.x + b.x) / 2.0, w, WIDTH);
         let (top, bottom) = span((a.y + b.y) / 2.0, h, HEIGHT);
         for row in top..bottom {
-            for col in left..right {
+            let cover = |col: usize| {
                 let at = Vec2 { x: col as f32 + 0.5, y: row as f32 + 0.5 };
-                let cover = (r + 0.5 - at.distance_to_segment(a, b)).clamp(0.0, 1.0);
-                let p = &mut self.pixels[row * WIDTH + col];
-                *p = mix(*p, color, (cover * 256.0) as u32);
+                (r + 0.5 - at.distance_to_segment(a, b)).clamp(0.0, 1.0)
+            };
+            let pixels = &mut self.pixels[row * WIDTH..][..WIDTH];
+            // Work inwards from both ends. The shape has no dents, so all that
+            // lies between two fully covered pixels is covered too.
+            let (mut first, mut last) = (left, right);
+            while first < last {
+                let part = cover(first);
+                if part >= 1.0 {
+                    break;
+                }
+                pixels[first] = mix(pixels[first], color, (part * 256.0) as u32);
+                first += 1;
             }
+            while first < last {
+                let part = cover(last - 1);
+                if part >= 1.0 {
+                    break;
+                }
+                last -= 1;
+                pixels[last] = mix(pixels[last], color, (part * 256.0) as u32);
+            }
+            pixels[first..last].fill(color);
         }
     }
 
@@ -71,7 +90,9 @@ impl Canvas {
     pub fn beam(&mut self, a: Vec2, b: Vec2, width: f32, color: u32) {
         let d = (b - a).unit();
         let length = (b - a).len();
-        for row in 0..HEIGHT {
+        let top = (a.y.min(b.y) - width).clamp(0.0, H) as usize;
+        let bottom = (a.y.max(b.y) + width + 1.0).clamp(0.0, H) as usize;
+        for row in top..bottom {
             let y = row as f32 + 0.5 - a.y;
             // Both conditions are linear in x, so each gives a range of x:
             // 0 <= x*d.x + y*d.y <= length, and |x*d.y - y*d.x| <= width/2.
@@ -85,8 +106,9 @@ impl Canvas {
         }
     }
 
-    /// Text (A-Z, 0-9) in a 3x5 pixel font enlarged `scale` times. `align` says
-    /// which part of the text is at `x`: 0.0 left, 0.5 middle, 1.0 right.
+    /// Text (A-Z, 0-9, and + - . : ! < >) in a 3x5 pixel font enlarged `scale`
+    /// times. `align` says which part of the text is at `x`: 0.0 left,
+    /// 0.5 middle, 1.0 right.
     pub fn text(&mut self, text: &str, x: f32, top: f32, scale: f32, align: f32, color: u32) {
         let width = (text.len() as f32 * 4.0 - 1.0) * scale;
         let left = (x - width * align).round();
@@ -134,6 +156,13 @@ fn glyph(letter: u8) -> &'static [u8; 5] {
     match letter {
         b'0'..=b'9' => DIGITS[(letter - b'0') as usize],
         b'A'..=b'Z' => LETTERS[(letter - b'A') as usize],
+        b'+' => b"02720",
+        b'-' => b"00700",
+        b'.' => b"00002",
+        b'!' => b"22202",
+        b'<' => b"12421",
+        b'>' => b"42124",
+        b':' => b"02020",
         _ => b"00000",
     }
 }
