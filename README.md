@@ -7,8 +7,8 @@ straight up. Sudden moves send you somersaulting, and the ground can trip you,
 prop you up or, if you come down gently or braced, let you stand.
 
 Beat 30 waves to win. There are 12 kinds of alien ship, each with its own weapon,
-and every fifth wave brings a boss carrying smaller weapons as modules. The boss is
-armoured until you have shot them all off. Kills earn points, getting hit costs
+and every fifth wave brings a boss with one big laser and smaller weapons as
+modules. The boss is armoured until you have shot them all off. Kills earn points, getting hit costs
 some, and the ten best scores are kept.
 
 | Handheld | Keyboard | Action |

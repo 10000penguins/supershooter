@@ -15,11 +15,14 @@ pub const HANDS: [usize; 2] = [5, 6];
 const FEET: [usize; 2] = [9, 10];
 const JOINTS: usize = 11;
 
+/// Scales the whole hero, and his physics so that he moves the same way.
+pub const SIZE: f32 = 2.0 / 3.0;
+
 // Body proportions in pixels. Everything else follows from these.
-const NECK_LEN: f32 = 7.5;
-const TORSO: f32 = 14.0;
-const ARM: f32 = 9.5; // upper arm; the forearm is the same
-const LEG: f32 = 9.0; // thigh; the shin is the same
+const NECK_LEN: f32 = 7.5 * SIZE;
+const TORSO: f32 = 14.0 * SIZE;
+const ARM: f32 = 9.5 * SIZE; // upper arm; the forearm is the same
+const LEG: f32 = 9.0 * SIZE; // thigh; the shin is the same
 
 /// (joint, joint, length)
 pub const BONES: [(usize, usize, f32); 10] = [
@@ -34,21 +37,27 @@ pub const BONES: [(usize, usize, f32); 10] = [
     (7, 9, LEG),
     (8, 10, LEG),
 ];
-pub const HEAD_RADIUS: f32 = 4.5;
-const LIMB_RADIUS: f32 = 2.0;
+pub const HEAD_RADIUS: f32 = 4.5 * SIZE;
+const LIMB_RADIUS: f32 = 2.0 * SIZE;
 
 const SPEED: f32 = 6.2;
 const BRACED_SPEED: f32 = 3.4;
-const GRAVITY: f32 = 0.25;
+const GRAVITY: f32 = 0.25 * SIZE;
 /// Gravity on the body. Low, so that he can go right over the top.
-const BODY_GRAVITY: f32 = 0.1;
+const BODY_GRAVITY: f32 = 0.1 * SIZE;
 /// Muscle strength of the arms when not bracing: lower is floppier, but below
 /// about 0.025 they can no longer hold themselves up.
 const LOOSE: f32 = 0.15;
 /// Both arms wave from side to side together, unless bracing: how far, in
-/// radians, and how many frames one full wave takes.
-const WAVE_ANGLE: f32 = 0.55;
+/// radians, in the air and when standing, and how many frames a wave takes.
+const AIR_WAVE: f32 = 0.275;
+const STANDING_WAVE: f32 = 0.55;
 const WAVE_FRAMES: f32 = 100.0;
+/// Frames for which he still counts as standing after his feet leave the
+/// ground, so that small bounces do not matter.
+const FOOTING_FRAMES: u32 = 30;
+/// How quickly the wave changes between its two widths.
+const FOOTING_EASE: f32 = 0.025;
 /// How firmly the body and legs keep their shape.
 const BODY: f32 = 0.12;
 /// How long he keeps spinning and bouncing: 1.0 would be for ever.
@@ -66,10 +75,10 @@ const STANDING: f32 = TORSO + LEG * 1.8;
 const POSE: [(usize, Vec2); 6] = [
     (HEAD, v(0.0, -NECK_LEN)),
     (HIP, v(0.0, TORSO)),
-    (7, v(-5.0, TORSO + LEG * 0.85)),
-    (8, v(5.0, TORSO + LEG * 0.85)),
-    (9, v(-9.0, TORSO + LEG * 1.75)),
-    (10, v(9.0, TORSO + LEG * 1.75)),
+    (7, v(-5.0 * SIZE, TORSO + LEG * 0.85)),
+    (8, v(5.0 * SIZE, TORSO + LEG * 0.85)),
+    (9, v(-9.0 * SIZE, TORSO + LEG * 1.75)),
+    (10, v(9.0 * SIZE, TORSO + LEG * 1.75)),
 ];
 
 /// Joints that may not come closer than this, so that he bends but does not
@@ -99,17 +108,24 @@ pub struct Ragdoll {
     pub spin: f32,
     /// Position in the arm wave, 0.0..1.0.
     wave: f32,
+    /// Frames left in which he counts as standing.
+    footing: u32,
+    /// Follows `footing` smoothly: 0.0 in the air, 1.0 standing.
+    grounded: f32,
 }
 
 impl Ragdoll {
     pub fn new(at: Vec2) -> Self {
         let offsets = [
             v(0.0, -NECK_LEN), v(0.0, 0.0), v(0.0, TORSO),
-            v(-4.0, -9.0), v(4.0, -9.0), v(-6.0, -18.0), v(6.0, -18.0),
-            v(-3.0, TORSO + LEG), v(3.0, TORSO + LEG), v(-4.0, TORSO + LEG * 2.0), v(4.0, TORSO + LEG * 2.0),
+            v(-3.0, -ARM * 0.9), v(3.0, -ARM * 0.9), v(-4.0, -ARM * 1.9), v(4.0, -ARM * 1.9),
+            v(-2.0, TORSO + LEG), v(2.0, TORSO + LEG), v(-3.0, TORSO + LEG * 2.0), v(3.0, TORSO + LEG * 2.0),
         ];
         let joints = offsets.map(|o| at + o);
-        Ragdoll { joints, previous: joints, anchor: at, velocity: Vec2::default(), rotation: 0.0, spin: 0.0, wave: 0.0 }
+        Ragdoll {
+            joints, previous: joints, anchor: at, velocity: Vec2::default(), rotation: 0.0, spin: 0.0,
+            wave: 0.0, footing: 0, grounded: 0.0,
+        }
     }
 
     /// `steer` has length 0..=1. A limp ragdoll has no muscles and just falls.
@@ -128,9 +144,19 @@ impl Ragdoll {
             let from = self.anchor;
             self.anchor += self.velocity;
             self.anchor.x = self.anchor.x.clamp(20.0, W - 20.0);
-            self.anchor.y = self.anchor.y.clamp(70.0, FLOOR - 3.0);
+            self.anchor.y = self.anchor.y.clamp(70.0, FLOOR - 3.0 * SIZE);
             // Pushing against an edge is not movement.
             self.velocity = self.anchor - from;
+            // The same acceleration would whirl a smaller body round faster. So
+            // part of the movement just carries him along, all but the limbs
+            // on the ground, and only the rest acts on him.
+            let carried = self.velocity * (1.0 - SIZE);
+            for i in 0..JOINTS {
+                if self.joints[i].y < FLOOR - 0.5 {
+                    self.joints[i] += carried;
+                    self.previous[i] += carried;
+                }
+            }
             // Standing: unless pushed down, the legs lift him to full height.
             let height = FLOOR - self.anchor.y;
             if steer.y <= 0.0 && height < STANDING && self.on_his_feet() {
@@ -168,7 +194,7 @@ impl Ragdoll {
         }
         // Landing hard kicks a limb back up, which turns the whole body.
         for (i, impact) in impacts.into_iter().enumerate() {
-            if self.joints[i].y > FLOOR - 0.5 && impact > 1.5 {
+            if self.joints[i].y > FLOOR - 0.5 && impact > 1.5 * SIZE {
                 self.previous[i].y = self.joints[i].y + impact * BOUNCE;
             }
         }
@@ -200,7 +226,7 @@ impl Ragdoll {
         let direction = if self.spin < 0.0 { -1.0 } else { 1.0 };
         for (i, offset) in POSE {
             let across = offset.rotated(self.rotation + PI / 2.0);
-            self.kick(i, across * (direction * into * TIP / TORSO));
+            self.kick(i, across * (direction * into * TIP * SIZE / TORSO));
         }
     }
 
@@ -223,12 +249,16 @@ impl Ragdoll {
             self.pull(i, neck + offset.rotated(self.rotation), BODY);
         }
 
+        self.footing = if self.on_his_feet() { FOOTING_FRAMES } else { self.footing.saturating_sub(1) };
+        let standing = if self.footing > 0 { 1.0 } else { 0.0 };
+        self.grounded += (standing - self.grounded) * FOOTING_EASE;
+        let width = AIR_WAVE + (STANDING_WAVE - AIR_WAVE) * self.grounded;
         self.wave = (self.wave + 1.0 / WAVE_FRAMES).fract();
-        let sway = if braced { 0.0 } else { (self.wave * TAU).sin() * WAVE_ANGLE };
+        let sway = if braced { 0.0 } else { (self.wave * TAU).sin() * width };
         for (i, sign) in [(0, -1.0), (1, 1.0)] {
             // Straight up from the shoulders and almost parallel.
-            let (strength, lean) = if braced { (0.4, 0.0) } else { (LOOSE, 1.5) };
-            let elbow = neck + v(sign * 4.0, -ARM * 0.9).rotated(sway);
+            let (strength, lean) = if braced { (0.4, 0.0) } else { (LOOSE, 1.5 * SIZE) };
+            let elbow = neck + v(sign * 4.0 * SIZE, -ARM * 0.9).rotated(sway);
             self.pull(ELBOWS[i], elbow, strength);
             self.pull(HANDS[i], elbow + v(sign * lean, -ARM).rotated(sway), strength);
         }
@@ -397,9 +427,9 @@ mod tests {
             let height = FLOOR - r.joints[NECK].y;
             let stance = (r.joints[FEET[0]].x - r.joints[FEET[1]].x).abs();
             println!("stands {height:.0} px tall of {STANDING}, feet {stance:.0} px apart");
-            assert!((height - STANDING).abs() < 4.0, "height {height}");
+            assert!((height - STANDING).abs() < 4.0 * SIZE, "height {height}");
             assert!(FEET.iter().all(|&f| r.joints[f].y > FLOOR - 3.0), "both feet down");
-            assert!(stance > 8.0, "stance {stance}");
+            assert!(stance > 8.0 * SIZE, "stance {stance}");
         }
     }
 
@@ -425,9 +455,40 @@ mod tests {
             if braced {
                 assert!(right_most - left_most < 5.0);
             } else {
-                assert!(left_most < -20.0 && right_most > 20.0);
+                assert!((-20.0..-8.0).contains(&left_most) && (8.0..20.0).contains(&right_most));
             }
         }
+    }
+
+    #[test]
+    fn arms_wave_wider_when_standing_and_change_smoothly() {
+        let mut r = Ragdoll::new(v(320.0, 380.0));
+        while FLOOR - r.joints[NECK].y > STANDING * 0.8 {
+            r.step(v(0.0, 0.35), false, false);
+        }
+        let mut widest = 0.0f32;
+        let mut before = r.grounded;
+        let mut smooth = |r: &Ragdoll| {
+            assert!((r.grounded - before).abs() <= FOOTING_EASE);
+            before = r.grounded;
+        };
+        for t in 0..500 {
+            r.step(Vec2::default(), false, false);
+            smooth(&r);
+            if t > 300 {
+                let [(_, a), (_, b)] = r.muzzles();
+                widest = widest.max((a.x + b.x).atan2(-a.y - b.y).to_degrees().abs());
+            }
+        }
+        println!("standing: aim waves {widest:.0} degrees to either side");
+        assert!(widest > 20.0 && r.grounded > 0.95);
+        // Lift off: little changes during a hop, but it does in flight.
+        for t in 0..300 {
+            r.step(v(0.0, if t < 40 { -0.6 } else { 0.0 }), false, false);
+            smooth(&r);
+            assert!(t > 25 || r.grounded > 0.9, "a hop does not count as flying");
+        }
+        assert!(r.grounded < 0.05);
     }
 
     #[test]

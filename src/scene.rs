@@ -4,7 +4,7 @@ use crate::aliens::{Beam, Kind, Ship, ShotKind};
 use crate::app::{App, MENU, OVER_FRAMES, Screen};
 use crate::canvas::Canvas;
 use crate::game::{FLOOR, Game, H, MAX_HEALTH, State, W};
-use crate::ragdoll::{BONES, HANDS, HEAD, HEAD_RADIUS, NECK};
+use crate::ragdoll::{BONES, HANDS, HEAD, HEAD_RADIUS, NECK, SIZE};
 use crate::scores::{TOP, VERSION};
 use crate::vec2::{Vec2, v};
 
@@ -185,30 +185,30 @@ fn hero(c: &mut Canvas, g: &Game) {
     let hurt = g.state == State::Playing && g.safe / 5 % 2 == 1;
     let color = if hurt { 0xff6a5a } else { SKIN };
     for (a, b, _) in BONES {
-        c.line(j[a], j[b], 3.5, color);
+        c.line(j[a], j[b], 3.5 * SIZE, color);
     }
     // Scarf ends trail behind the neck.
-    let trail = v(-g.hero.velocity.x * 2.2, 7.0 - g.hero.velocity.y * 1.2);
-    c.line(j[NECK], j[NECK] + trail + v(-2.0, 0.0), 3.0, 0x35c4b5);
-    c.line(j[NECK], j[NECK] + trail + v(3.0, 2.0), 2.5, 0x279488);
+    let trail = v(-g.hero.velocity.x * 2.2, 7.0 - g.hero.velocity.y * 1.2) * SIZE;
+    c.line(j[NECK], j[NECK] + trail + v(-1.5, 0.0), 2.0, 0x35c4b5);
+    c.line(j[NECK], j[NECK] + trail + v(2.0, 1.5), 1.8, 0x279488);
 
     let head = j[HEAD];
     c.circle(head.x, head.y, HEAD_RADIUS, color);
     // Goggles lie across the face, so they tilt with the head.
     let up = (head - j[NECK]).unit();
-    let side = v(-up.y, up.x) * 2.0;
+    let side = v(-up.y, up.x) * (2.0 * SIZE);
     if g.state == State::GameOver {
         for eye in [head + side, head - side] {
-            c.line(eye + v(-2.0, -2.0), eye + v(2.0, 2.0), 1.5, SKY);
-            c.line(eye + v(-2.0, 2.0), eye + v(2.0, -2.0), 1.5, SKY);
+            c.line(eye + v(-1.3, -1.3), eye + v(1.3, 1.3), 1.0, SKY);
+            c.line(eye + v(-1.3, 1.3), eye + v(1.3, -1.3), 1.0, SKY);
         }
     } else {
-        c.line(head + side, head - side, 3.6, 0x27405e);
-        c.circle(head.x + side.x, head.y + side.y, 1.1, 0x9be8ff);
-        c.circle(head.x - side.x, head.y - side.y, 1.1, 0x9be8ff);
+        c.line(head + side, head - side, 3.6 * SIZE, 0x27405e);
+        c.circle(head.x + side.x, head.y + side.y, 1.1 * SIZE, 0x9be8ff);
+        c.circle(head.x - side.x, head.y - side.y, 1.1 * SIZE, 0x9be8ff);
     }
     for hand in HANDS {
-        c.circle(j[hand].x, j[hand].y, 3.0, GLOVE);
+        c.circle(j[hand].x, j[hand].y, 3.0 * SIZE, GLOVE);
     }
 }
 
@@ -241,8 +241,9 @@ fn beam(c: &mut Canvas, s: &Ship, frame: u32) {
 
 fn ship(c: &mut Canvas, s: &Ship) {
     let hue = |color| if s.flash > 6 { WHITE } else { color };
-    // Drawn pointing along its aim, which is down for most.
-    let ahead = Vec2::from_angle(s.aim);
+    // Drawn pointing along its aim, which is down for most. Bosses stay
+    // level; only their cannon turns.
+    let ahead = if s.is_boss() { v(0.0, 1.0) } else { Vec2::from_angle(s.aim) };
     let p = |x: f32, y: f32| s.at + ahead * y + v(ahead.y, -ahead.x) * x;
     let mut line = |a: Vec2, b: Vec2, w: f32, color| c.line(a, b, w, hue(color));
     match s.kind {
@@ -292,7 +293,6 @@ fn ship(c: &mut Canvas, s: &Ship) {
             line(p(-18.0, -14.0), p(18.0, -14.0), 34.0, 0x7c68c0);
             line(p(-40.0, 0.0), p(-46.0, 28.0), 9.0, 0x8f7cd8);
             line(p(40.0, 0.0), p(46.0, 28.0), 9.0, 0x8f7cd8);
-            line(p(0.0, 14.0), p(0.0, 26.0), 18.0, 0x30264e);
             for i in -2..=2 {
                 let lit = (s.age / 8 + i).rem_euclid(5) == 0;
                 line(p(i as f32 * 14.0, 6.0), p(i as f32 * 14.0, 6.0), 7.0, if lit { 0xfff080 } else { 0x9a5c3c });
@@ -344,7 +344,13 @@ fn ship(c: &mut Canvas, s: &Ship) {
                 line(p(x, -14.0), p(x, -14.0), 13.0, 0x2c1218);
                 line(p(x, -14.0), p(x, -14.0), 6.0, if s.rage { 0xff5030 } else { 0xffc85a });
             }
-            line(p(0.0, 26.0), p(0.0, 34.0), 20.0, 0x2c1218);
+        }
+        Kind::Loom => {
+            line(p(-17.0, -9.0), p(17.0, -9.0), 7.0, 0xb03060);
+            line(p(-17.0, 11.0), p(17.0, 11.0), 7.0, 0xb03060);
+            for x in [-14.0, -7.0, 0.0, 7.0, 14.0] {
+                line(p(x, -8.0), p(x, 10.0), 2.5, 0xffb0c8);
+            }
         }
         Kind::Overlord => {
             line(p(-50.0, -10.0), p(50.0, -10.0), 52.0, 0x2c5a4c);
@@ -353,14 +359,18 @@ fn ship(c: &mut Canvas, s: &Ship) {
                 line(p(side * 40.0, -40.0), p(side * 66.0, -64.0), 9.0, 0x62b89c);
                 line(p(side * 66.0, -64.0), p(side * 54.0, -84.0), 7.0, 0x62b89c);
             }
-            // One great eye that follows the clock, red with rage.
-            let look = (s.age as f32 * 0.03).sin() * 9.0;
-            line(p(-16.0, 6.0), p(16.0, 6.0), 36.0, 0xe8f4e0);
-            line(p(look, 8.0), p(look, 8.0), 24.0, if s.rage { 0xe02020 } else { 0xd09020 });
-            line(p(look, 8.0), p(look, 8.0), 10.0, 0x101810);
+            // One great eye that watches the hero, red with rage.
+            let look = Vec2::from_angle(s.aim).x * 14.0;
+            line(p(-16.0, -26.0), p(16.0, -26.0), 36.0, 0xe8f4e0);
+            line(p(look, -24.0), p(look, -24.0), 24.0, if s.rage { 0xe02020 } else { 0xd09020 });
+            line(p(look, -24.0), p(look, -24.0), 10.0, 0x101810);
         }
     }
     if s.is_boss() {
+        let aim = Vec2::from_angle(s.aim);
+        let glow = if s.beam().is_some() { 0xff5050 } else { 0x802838 };
+        c.line(s.at + aim * 18.0, s.at + aim * 40.0, 24.0, 0x1c1828);
+        c.line(s.at + aim * 40.0, s.at + aim * 42.0, 12.0, glow);
         let (full, top) = (s.radius() * 2.2, s.at.y - s.radius() - 8.0);
         let width = full * s.hp as f32 / s.max_hp as f32;
         c.rect(s.at.x, top, full + 4.0, 9.0, 0x30264e);

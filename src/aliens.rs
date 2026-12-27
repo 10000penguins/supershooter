@@ -30,8 +30,10 @@ pub enum Kind {
     Splitter,
     /// Raises a shield that protects the ships around it.
     Warden,
-    /// Bosses: a core that takes turns with several weapons, armoured for as
-    /// long as any of its modules survive.
+    /// Only comes as a module: curtains of bolts with a hole to slip through.
+    Loom,
+    /// Bosses: a core with a big laser, armoured for as long as any of its
+    /// modules survive. All other weapons are on the modules.
     Mothership,
     Dreadnought,
     Overlord,
@@ -39,7 +41,7 @@ pub enum Kind {
 use Kind::*;
 
 /// The ships of each wave. Beating the last one wins the game. Bosses come
-/// every fifth wave and bring the modules listed in `modules`.
+/// alone every fifth wave and bring the modules listed in `modules`.
 /// After changing the balance, raise the version in Cargo.toml: every
 /// version has its own high scores.
 pub const WAVES: [&[(Kind, usize)]; 30] = [
@@ -52,7 +54,7 @@ pub const WAVES: [&[(Kind, usize)]; 30] = [
     &[(Tractor, 1), (Bomber, 3)],
     &[(Spinner, 2), (Lancer, 1)],
     &[(Fan, 3), (Hive, 2)],
-    &[(Mothership, 1), (Dart, 2)],
+    &[(Mothership, 1)],
     &[(Lancer, 4), (Dart, 2)],
     &[(Tractor, 2), (Fan, 2), (Spinner, 1)],
     &[(Weaver, 3), (Dart, 3)],
@@ -79,20 +81,24 @@ pub const LAST_WAVE: u32 = WAVES.len() as u32;
 /// What is bolted to the boss of a wave, and where.
 fn modules(wave: u32) -> &'static [(Kind, f32, f32)] {
     match wave {
-        5 => &[(Fan, -54.0, 20.0), (Fan, 54.0, 20.0)],
-        10 => &[(Hive, -58.0, 12.0), (Hive, 58.0, 12.0), (Lancer, 0.0, 52.0)],
-        15 => &[(Lancer, -78.0, 14.0), (Lancer, 78.0, 14.0), (Spinner, -34.0, 56.0), (Tractor, 34.0, 56.0)],
+        5 => &[(Fan, -54.0, 20.0), (Fan, 54.0, 20.0), (Bomber, 0.0, 52.0)],
+        10 => &[(Hive, -58.0, 12.0), (Hive, 58.0, 12.0), (Spinner, -26.0, 52.0), (Fan, 26.0, 52.0)],
+        15 => &[
+            (Lancer, -80.0, 8.0), (Lancer, 80.0, 8.0), (Spinner, -46.0, 52.0), (Tractor, 46.0, 52.0),
+            (Loom, 0.0, 64.0),
+        ],
         20 => &[
-            (Hive, -80.0, 8.0), (Hive, 80.0, 8.0), (Weaver, -46.0, 52.0), (Weaver, 46.0, 52.0),
-            (Warden, 0.0, 64.0),
+            (Hive, -84.0, -6.0), (Hive, 84.0, -6.0), (Weaver, -66.0, 40.0), (Weaver, 66.0, 40.0),
+            (Warden, -24.0, 68.0), (Loom, 24.0, 68.0),
         ],
         25 => &[
-            (Splitter, -80.0, 8.0), (Splitter, 80.0, 8.0), (Lancer, -46.0, 52.0), (Lancer, 46.0, 52.0),
-            (Sower, 0.0, 64.0),
+            (Splitter, -84.0, -6.0), (Splitter, 84.0, -6.0), (Lancer, -66.0, 40.0), (Lancer, 66.0, 40.0),
+            (Sower, -24.0, 68.0), (Loom, 24.0, 68.0),
         ],
         30 => &[
             (Lancer, -140.0, -14.0), (Lancer, 140.0, -14.0), (Hive, -98.0, 26.0), (Hive, 98.0, 26.0),
             (Splitter, -58.0, 62.0), (Weaver, 58.0, 62.0), (Tractor, -20.0, 84.0), (Spinner, 22.0, 84.0),
+            (Loom, -98.0, -54.0), (Fan, 98.0, -54.0),
         ],
         _ => &[],
     }
@@ -216,7 +222,7 @@ pub struct Ship {
     pub mount: Option<Vec2>,
     /// Hits the armour of a boss has taken.
     pub dents: u32,
-    /// A boss that has lost all its modules attacks faster.
+    /// A boss that has lost all its modules shows it is in trouble.
     pub rage: bool,
 }
 
@@ -248,7 +254,7 @@ impl Ship {
         let t = self.armed()?;
         match self.kind {
             Lancer => laser_cycle(t % 230),
-            Mothership if boss_phase(t) == 3 => laser_cycle(t % 240),
+            Mothership | Dreadnought | Overlord => laser_cycle((t + BOSS_LASER_EVERY - 240) % BOSS_LASER_EVERY),
             Tractor if t % 260 >= 110 => Some(Beam::Tractor),
             _ => None,
         }
@@ -280,7 +286,7 @@ impl Ship {
     pub fn beam_reach(&self) -> f32 {
         match self.kind {
             Tractor => 38.0,
-            Mothership => 26.0,
+            Mothership | Dreadnought | Overlord => 26.0,
             _ => 9.0,
         }
     }
@@ -300,15 +306,17 @@ impl Ship {
         self.at + direction * to_floor.clamp(0.0, 900.0)
     }
 
-    /// `boss` is where the boss is, for its modules. `hold` stops it moving.
+    /// `boss` is where the boss is, for its modules. `hold` stops it moving, but not turning.
     pub fn step(&mut self, target: Vec2, boss: Option<Vec2>, hold: bool) {
         self.age += 1;
         self.flash = self.flash.saturating_sub(1);
-        if self.age >= 0 && !self.locked() && !hold {
-            self.sway += if self.is_boss() { 0.01 } else { 0.02 };
-            // The fleet keeps creeping down.
-            self.home.y = (self.home.y + 0.04).min(if self.is_boss() { 130.0 } else { 230.0 });
-            if matches!(self.kind, Lancer | Tractor | Stalker) {
+        if self.age >= 0 && !self.locked() {
+            if !hold {
+                self.sway += if self.is_boss() { 0.01 } else { 0.02 };
+                // The fleet keeps creeping down.
+                self.home.y = (self.home.y + 0.04).min(if self.is_boss() { 130.0 } else { 230.0 });
+            }
+            if self.is_boss() || matches!(self.kind, Lancer | Tractor | Stalker) {
                 let off = (target - self.at).angle() - self.aim;
                 let off = (off + PI).rem_euclid(TAU) - PI;
                 self.aim += (off * 0.1).clamp(-0.05, 0.05);
@@ -369,53 +377,15 @@ impl Ship {
             }
             Splitter if t % 160 == 60 => shots.push(orb(muzzle, aim)),
             Warden if t % 90 == 40 => fan(muzzle, FRAC_PI_2, speed * 0.8, 2 + more, shots),
-            // The phases of bosses must match `beam`, so use the plain clock.
-            Mothership => match boss_phase(armed) {
-                0 if armed.is_multiple_of(55) => fan(muzzle, aim, speed, 7, shots),
-                1 if armed.is_multiple_of(9) => spiral(self.at, armed, speed * 0.8, 3, shots),
-                2 if armed.is_multiple_of(80) => {
-                    shots.push(bomb(muzzle, target));
-                    shots.push(missile(muzzle, -2.5));
-                    shots.push(missile(muzzle, 2.5));
-                }
-                _ => {}
-            },
-            Dreadnought => {
-                let quick = |calm: u32| if self.rage { calm * 2 / 3 } else { calm };
-                match boss_phase(armed) {
-                    0 | 2 if armed.is_multiple_of(quick(75)) => curtain(armed, speed * 0.75, shots),
-                    1 if armed.is_multiple_of(quick(24)) => fan(muzzle, aim, speed * 1.2, 3, shots),
-                    3 if armed.is_multiple_of(quick(60)) => {
-                        ring(self.at, armed as f32, 20, 0, speed * 0.8, shots);
-                    }
-                    _ => {}
-                }
-            }
-            Overlord => {
-                let quick = |calm: u32| if self.rage { calm * 2 / 3 } else { calm };
-                match boss_phase(armed) {
-                    0 if armed.is_multiple_of(quick(12)) => {
-                        spiral(self.at, armed, speed * 0.7, 3, shots);
-                    }
-                    1 if armed.is_multiple_of(quick(80)) => curtain(armed, speed * 0.75, shots),
-                    2 if armed.is_multiple_of(quick(75)) => {
-                        fan(muzzle, aim, speed, 9, shots);
-                        shots.push(orb(muzzle, aim));
-                    }
-                    3 if armed.is_multiple_of(quick(66)) => {
-                        ring(self.at, armed as f32, 24, 0, speed * 0.75, shots);
-                    }
-                    _ => {}
-                }
-            }
+            // Half the time, to leave room for the other modules.
+            Loom if t % 480 < 240 && t.is_multiple_of(75) => curtain(t, speed * 0.75, shots),
             _ => {}
         }
     }
 }
 
-fn boss_phase(t: u32) -> u32 {
-    t / 240 % 4
-}
+/// Frames from one laser of a boss to the next.
+const BOSS_LASER_EVERY: u32 = 960;
 
 fn laser_cycle(t: u32) -> Option<Beam> {
     match t {
@@ -482,6 +452,7 @@ pub fn spawn(wave: u32) -> Vec<Ship> {
             Lancer | Hive | Tractor | Sower => 52,
             Splitter | Spinner => 60,
             Warden => 70,
+            Loom => 56,
             Mothership => 170,
             Dreadnought => 300,
             Overlord => 550,
@@ -495,7 +466,6 @@ pub fn spawn(wave: u32) -> Vec<Ship> {
     };
 
     let mut ships = vec![];
-    let mut first_row = 65.0;
     if matches!(kinds[0], Mothership | Dreadnought | Overlord) {
         ships.push(ship(kinds.remove(0), v(W / 2.0, 95.0), 0));
         for (i, &(kind, x, y)) in modules(wave).iter().enumerate() {
@@ -504,14 +474,13 @@ pub fn spawn(wave: u32) -> Vec<Ship> {
             module.mount = Some(v(x, y));
             ships.push(module);
         }
-        first_row = 175.0;
     }
     let total = kinds.len();
     for (i, kind) in kinds.into_iter().enumerate() {
         let (row, col) = (i / PER_ROW, i % PER_ROW);
         let in_row = (total - row * PER_ROW).min(PER_ROW);
         let x = W * (col as f32 + 1.0) / (in_row as f32 + 1.0);
-        ships.push(ship(kind, v(x, first_row + row as f32 * 60.0), i + 1));
+        ships.push(ship(kind, v(x, 65.0 + row as f32 * 60.0), i + 1));
     }
     ships
 }
@@ -528,11 +497,12 @@ mod tests {
             let gap = shots.windows(2).find(|s| s[1].at.x - s[0].at.x > 150.0);
             gap.expect("a hole wide enough for the hero")[0].at.x
         };
-        // Every rhythm in which bosses send them.
-        for every in [50, 53, 75, 80] {
-            let holes: Vec<f32> = (0..12).map(|i| hole(i * every)).collect();
+        // A Loom sends four at a time.
+        for salvo in 0..10 {
+            let first = u32::div_ceil(salvo * 480, 75);
+            let holes: Vec<f32> = (first..first + 4).map(|i| hole(i * 75)).collect();
             let moves = holes.windows(2).filter(|h| (h[0] - h[1]).abs() > 60.0).count();
-            assert!(moves >= 8, "every {every}: {holes:?}");
+            assert!(moves >= 2, "{holes:?}");
         }
     }
 }

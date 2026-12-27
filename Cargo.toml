@@ -2,7 +2,7 @@
 name = "supershooter"
 # High scores are kept apart by major.minor version: raise the minor version
 # after every change that affects how easy it is to score.
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [target.'cfg(target_os = "linux")'.dependencies]

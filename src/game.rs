@@ -3,7 +3,7 @@
 
 use crate::aliens::{self, Beam, LAST_WAVE, Ship, Shot, ShotKind};
 use crate::audio::Sfx;
-use crate::ragdoll::{HANDS, NECK, Ragdoll};
+use crate::ragdoll::{HANDS, NECK, Ragdoll, SIZE};
 use crate::vec2::{Vec2, v};
 use std::f32::consts::TAU;
 
@@ -189,7 +189,7 @@ impl Game {
         }
         for (hand, (at, direction)) in HANDS.into_iter().zip(self.hero.muzzles()) {
             self.bullets.push(Bullet { at, velocity: direction * BULLET_SPEED });
-            self.hero.kick(hand, direction * -0.3);
+            self.hero.kick(hand, direction * (-0.3 * SIZE));
         }
     }
 
@@ -475,6 +475,9 @@ mod tests {
     fn every_kind_of_ship_uses_its_own_weapon() {
         let kinds: HashSet<Kind> = WAVES.iter().flat_map(|w| w.iter().map(|&(k, _)| k)).collect();
         assert_eq!(kinds.len(), 15);
+        for wave in (5..=LAST_WAVE).step_by(5) {
+            assert_eq!(WAVES[wave as usize - 1].len(), 1, "bosses come alone");
+        }
         for wave in 1..=LAST_WAVE {
             for mut ship in aliens::spawn(wave) {
                 let (mut shots, mut beamed) = (Vec::new(), false);
@@ -537,6 +540,29 @@ mod tests {
             (g.hero.joints[NECK] - ship).len()
         };
         assert!(distance(true) < distance(false) - 15.0);
+    }
+
+    #[test]
+    fn bosses_aim_their_laser_and_fire_nothing_else() {
+        for wave in (5..=LAST_WAVE).step_by(5) {
+            let mut boss = aliens::spawn(wave).swap_remove(0);
+            let (hero, mut shots, mut starts) = (v(120.0, 400.0), vec![], vec![]);
+            for t in 0..3000 {
+                let (beam, at, aim) = (boss.beam(), boss.at, boss.aim);
+                // Even while its modules hold it still, it keeps aiming.
+                boss.step(hero, None, wave == 10);
+                boss.fire(hero, 1.0, &mut shots);
+                if beam.is_none() && boss.beam().is_some() {
+                    assert!(boss.beam_offset(hero).unwrap().abs() < 15.0);
+                    starts.push(t);
+                } else if beam.is_some() && boss.beam().is_some() {
+                    assert_eq!((boss.at, boss.aim), (at, aim));
+                }
+            }
+            assert!(shots.is_empty());
+            assert_eq!(starts.len(), 3);
+            assert!(starts.windows(2).all(|s| s[1] - s[0] == 960));
+        }
     }
 
     /// A boss wave with everything in position.
