@@ -260,8 +260,6 @@ struct Pad {
     device: File,
     /// Kernel ABS_* code of each axis number.
     axis_codes: [u8; 64],
-    /// Numbers of the right stick's two axes.
-    right_axes: [Option<usize>; 2],
     stick: [f32; 2],
     right: [f32; 2],
     dpad: [f32; 2],
@@ -290,13 +288,8 @@ impl Pad {
     }
 
     fn new(device: File, axis_codes: [u8; 64]) -> Self {
-        // Drivers call the right stick either RX and RY, or Z and RZ. Where both
-        // exist, the latter are analogue triggers.
-        const PAIRS: [[u8; 2]; 2] = [[3, 4], [2, 5]];
-        let find = |pair: [u8; 2]| pair.map(|code| axis_codes.iter().position(|&c| c == code));
-        let right_axes = PAIRS.map(find).into_iter().find(|p| p.iter().all(Option::is_some)).unwrap_or([None; 2]);
-        println!("axis codes: {:?}, right stick: {right_axes:?}", &axis_codes[..8]);
-        Pad { device, axis_codes, right_axes, right: [0.0; 2], stick: [0.0; 2], dpad: [0.0; 2], buttons: [false; 32] }
+        println!("axis codes: {:?}", &axis_codes[..8]);
+        Pad { device, axis_codes, right: [0.0; 2], stick: [0.0; 2], dpad: [0.0; 2], buttons: [false; 32] }
     }
 
     fn read(&mut self) -> Controls {
@@ -341,11 +334,10 @@ impl Pad {
                 (0 | 1, _) => {
                     self.stick[number] = tilt(value);
                 }
-                _ => {
-                    if let Some(i) = self.right_axes.iter().position(|&a| a == Some(number)) {
-                        self.right[i] = tilt(value);
-                    }
-                }
+                // By number, as the stock firmware's own settings do: the kernel
+                // codes of the sticks are 2, 3 and 4, 5, which says nothing useful.
+                (2 | 3, _) => self.right[number - 2] = tilt(value),
+                _ => {}
             },
             _ => {}
         }
@@ -386,22 +378,9 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_right_stick() {
-        let axes = |codes: &[u8]| {
-            let mut all = [0u8; 64];
-            all[..codes.len()].copy_from_slice(codes);
-            Pad::new(File::open("/dev/null").unwrap(), all).right_axes
-        };
-        assert_eq!(axes(&[0, 1, 3, 4, 16, 17]), [Some(2), Some(3)]);
-        assert_eq!(axes(&[0, 1, 2, 5, 16, 17]), [Some(2), Some(3)]);
-        assert_eq!(axes(&[0, 1, 2, 3, 4, 5]), [Some(3), Some(4)], "with triggers");
-        assert_eq!(axes(&[0, 1, 16, 17]), [None, None]);
-    }
-
-    #[test]
     fn pad_events() {
         let mut codes = [0u8; 64];
-        codes[..6].copy_from_slice(&[0, 1, 2, 5, 0x10, 0x11]);
+        codes[..6].copy_from_slice(&[2, 3, 4, 5, 0x10, 0x11]);
         let mut pad = Pad::new(File::open("/dev/null").unwrap(), codes);
         let mut send = |value: i16, kind, number| {
             let v = value.to_ne_bytes();
@@ -413,7 +392,11 @@ mod tests {
         assert_eq!(send(0, 2, 0).dx, 0.0);
         assert_eq!(send(32767, 2, 5).dy, 1.0, "d-pad");
         assert_eq!(send(0, 2, 5).dy, 0.0);
-        assert_eq!(send(32767, 2, 3).aim_y, 1.0, "right stick");
+        assert_eq!(send(32767, 2, 1), Controls { dy: 1.0, ..Default::default() }, "left stick only moves");
+        send(0, 2, 1);
+        assert_eq!(send(-32767, 2, 2), Controls { aim_x: -1.0, ..Default::default() }, "right stick only aims");
+        send(0, 2, 2);
+        assert_eq!(send(32767, 2, 3).aim_y, 1.0);
         assert_eq!(send(0, 2, 3), Controls::default());
         assert_eq!(send(32767, 2, 7), Controls::default(), "unused axis");
         assert!(send(1, 1, 0).brace);
