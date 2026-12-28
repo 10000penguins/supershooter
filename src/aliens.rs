@@ -10,7 +10,7 @@ pub enum Kind {
     Dart,
     /// Wide spreads.
     Fan,
-    /// Falling bombs that burst into shrapnel.
+    /// Lobs three grenades, one after another. They only hurt if they hit.
     Bomber,
     /// Turns towards the hero, locks on, then fires a laser along that line.
     Lancer,
@@ -22,18 +22,18 @@ pub enum Kind {
     Tractor,
     /// Bolts that snake from side to side.
     Weaver,
-    /// Locks on, then dives at the hero itself.
+    /// Locks on, then dives at the hero itself, and stays where it lands.
     Stalker,
     /// Leaves mines hanging in the air.
     Sower,
     /// Slow orbs that split into rings of bolts.
     Splitter,
-    /// Raises a shield that protects the ships around it.
+    /// Projects a shield onto another ship, but cannot protect itself.
     Warden,
     /// Only comes as a module: curtains of bolts with a hole to slip through.
     Loom,
-    /// Bosses: a core with a big laser, armoured for as long as any of its
-    /// modules survive. All other weapons are on the modules.
+    /// Bosses: a core with big lasers, one more on each later boss. It is
+    /// armoured for as long as any of its modules survive. All other weapons are on the modules.
     Mothership,
     Dreadnought,
     Overlord,
@@ -112,8 +112,8 @@ pub fn pressure(wave: u32) -> f32 {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ShotKind {
     Bolt,
-    /// Bursts when its fuse runs out or it lands.
-    Bomb,
+    /// Falls in an arc and fizzles out on the ground.
+    Grenade,
     /// Follows the hero. Can be shot down.
     Missile,
     /// A bolt that snakes.
@@ -139,7 +139,7 @@ impl Shot {
     pub fn radius(&self) -> f32 {
         match self.kind {
             ShotKind::Bolt | ShotKind::Snake => 5.0,
-            ShotKind::Bomb => 8.0,
+            ShotKind::Grenade => 7.0,
             ShotKind::Missile => 6.0,
             ShotKind::Orb => 11.0,
             ShotKind::Mine => 9.0,
@@ -149,7 +149,7 @@ impl Shot {
     pub fn damage(&self) -> u32 {
         match self.kind {
             ShotKind::Bolt | ShotKind::Snake => 7,
-            ShotKind::Bomb | ShotKind::Missile | ShotKind::Orb | ShotKind::Mine => 14,
+            ShotKind::Grenade | ShotKind::Missile | ShotKind::Orb | ShotKind::Mine => 14,
         }
     }
 
@@ -160,16 +160,14 @@ impl Shot {
 
     /// Whether it goes off, rather than just vanishing, at the end of its fuse.
     pub fn explodes(&self) -> bool {
-        !matches!(self.kind, ShotKind::Bolt | ShotKind::Snake)
+        !matches!(self.kind, ShotKind::Bolt | ShotKind::Snake | ShotKind::Grenade)
     }
 
     /// The bolts it leaves when it goes off.
     pub fn burst(&self, shots: &mut Vec<Shot>) {
         match self.kind {
-            // The first bolt would go straight down; leave that gap.
-            ShotKind::Bomb => ring(self.at, FRAC_PI_2, 10, 1, 2.4, shots),
-            ShotKind::Orb => ring(self.at, self.velocity.angle(), 12, 0, 2.6, shots),
-            ShotKind::Mine => ring(self.at, 0.0, 6, 0, 2.2, shots),
+            ShotKind::Orb => ring(self.at, self.velocity.angle(), 12, 2.6, shots),
+            ShotKind::Mine => ring(self.at, 0.0, 6, 2.2, shots),
             _ => {}
         }
     }
@@ -187,7 +185,7 @@ impl Shot {
                     self.fuse = self.fuse.min(25);
                 }
             }
-            ShotKind::Bomb => self.velocity.y += 0.05,
+            ShotKind::Grenade => self.velocity.y += GRENADE_GRAVITY,
             ShotKind::Missile => {
                 let want = (target - self.at).unit() * 2.9;
                 self.velocity += (want - self.velocity) * 0.03;
@@ -206,7 +204,47 @@ pub enum Beam {
     Tractor,
 }
 
+/// Something that can send out a beam, and the beam it is sending, if any.
+pub struct Ray {
+    pub beam: Option<Beam>,
+    pub from: Vec2,
+    pub aim: f32,
+    /// Half the width of the beam in pixels.
+    pub reach: f32,
+}
+
+impl Ray {
+    /// How far `p` is to the side of the beam's centre line (positive is right
+    /// for a beam pointing down), or `None` if `p` is behind it.
+    pub fn offset(&self, p: Vec2) -> Option<f32> {
+        let direction = Vec2::from_angle(self.aim);
+        let d = p - self.from;
+        (d.dot(direction) > 0.0).then(|| d.dot(v(direction.y, -direction.x)))
+    }
+
+    pub fn hits(&self, p: Vec2) -> bool {
+        self.offset(p).is_some_and(|off| off.abs() < self.reach)
+    }
+
+    /// Where the beam ends: at the floor, or well off the screen.
+    pub fn end(&self) -> Vec2 {
+        let direction = Vec2::from_angle(self.aim);
+        let to_floor = if direction.y > 0.0 { (FLOOR - self.from.y) / direction.y } else { f32::MAX };
+        self.from + direction * to_floor.clamp(0.0, 900.0)
+    }
+}
+
+/// One of the big lasers of a boss.
+struct Cannon {
+    place: Vec2,
+    aim: f32,
+    /// Frames since it locked on. From `LASER_DONE` on it is idle, and aims.
+    clock: u32,
+}
+
 pub struct Ship {
+    /// Different for each ship of a wave.
+    pub id: usize,
     pub kind: Kind,
     pub at: Vec2,
     pub hp: u32,
@@ -222,8 +260,16 @@ pub struct Ship {
     pub mount: Option<Vec2>,
     /// Hits the armour of a boss has taken.
     pub dents: u32,
-    /// A boss that has lost all its modules shows it is in trouble.
+    /// A boss that has lost all its modules fires its lasers more often.
     pub rage: bool,
+    cannons: Vec<Cannon>,
+    /// Which cannon is next, and frames until it locks on.
+    next_cannon: usize,
+    next_in: u32,
+    /// The `id` of the ship that a Warden is shielding.
+    pub ward: Option<usize>,
+    /// A Stalker that has left the formation, to rest wherever it lands.
+    settled: bool,
 }
 
 impl Ship {
@@ -250,31 +296,37 @@ impl Ship {
         u32::try_from(self.age - 80).ok()
     }
 
-    pub fn beam(&self) -> Option<Beam> {
-        let t = self.armed()?;
-        match self.kind {
-            Lancer => laser_cycle(t % 230),
-            Mothership | Dreadnought | Overlord => laser_cycle((t + BOSS_LASER_EVERY - 240) % BOSS_LASER_EVERY),
-            Tractor if t % 260 >= 110 => Some(Beam::Tractor),
-            _ => None,
+    /// Its beam, or for a boss the beam of each of its lasers.
+    pub fn rays(&self) -> Vec<Ray> {
+        if self.is_boss() {
+            let ray = |c: &Cannon| Ray {
+                beam: laser(c.clock as i32), from: self.at + c.place, aim: c.aim, reach: 26.0,
+            };
+            return self.cannons.iter().map(ray).collect();
         }
+        let t = self.armed().map_or(-1, |t| t as i32);
+        let (beam, reach) = match self.kind {
+            Lancer => (laser(t % 230 - 100), 9.0),
+            Tractor => ((t % 260 >= 110).then_some(Beam::Tractor), 38.0),
+            _ => (None, 0.0),
+        };
+        vec![Ray { beam, from: self.at, aim: self.aim, reach }]
     }
 
-    /// Radius of the shield it is holding up, if any.
-    pub fn shield(&self) -> Option<f32> {
-        let t = self.armed()?;
-        (self.kind == Warden && (90..210).contains(&(t % 270))).then_some(80.0)
+    /// Whether a Warden has its shield up.
+    fn projecting(&self) -> bool {
+        self.kind == Warden && self.armed().is_some_and(|t| (90..210).contains(&(t % 270)))
     }
 
     /// How far through its dive a Stalker is, 0.0..1.0.
     pub fn dive(&self) -> Option<f32> {
         let t = self.armed()? % 250;
-        (self.kind == Stalker && t >= 130).then(|| (t - 130) as f32 / 120.0)
+        (self.kind == Stalker && (130..190).contains(&t)).then(|| (t - 130) as f32 / 60.0)
     }
 
     /// Has chosen its target: neither turns nor moves until it is done.
     pub fn locked(&self) -> bool {
-        self.beam().is_some() || self.winding_up() || self.dive().is_some()
+        self.winding_up() || self.dive().is_some() || self.rays().iter().any(|r| r.beam.is_some())
     }
 
     /// A Stalker about to dive.
@@ -282,51 +334,52 @@ impl Ship {
         self.kind == Stalker && self.armed().is_some_and(|t| (95..130).contains(&(t % 250)))
     }
 
-    /// Half the width of the beam in pixels.
-    pub fn beam_reach(&self) -> f32 {
-        match self.kind {
-            Tractor => 38.0,
-            Mothership | Dreadnought | Overlord => 26.0,
-            _ => 9.0,
-        }
-    }
-
-    /// How far `p` is to the side of the beam's centre line (positive is right
-    /// for a beam pointing down), or `None` if `p` is behind the ship.
-    pub fn beam_offset(&self, p: Vec2) -> Option<f32> {
+    /// Where a Stalker's dive ends: always on the screen and above the ground.
+    pub fn landing(&self) -> Vec2 {
         let direction = Vec2::from_angle(self.aim);
-        let d = p - self.at;
-        (d.dot(direction) > 0.0).then(|| d.dot(v(direction.y, -direction.x)))
-    }
-
-    /// Where the beam ends: at the floor, or well off the screen.
-    pub fn beam_end(&self) -> Vec2 {
-        let direction = Vec2::from_angle(self.aim);
-        let to_floor = if direction.y > 0.0 { (FLOOR - self.at.y) / direction.y } else { f32::MAX };
-        self.at + direction * to_floor.clamp(0.0, 900.0)
+        let room = |from: f32, direction: f32, low: f32, high: f32| {
+            let edge = if direction > 0.0 { high } else { low };
+            if direction.abs() < 1e-4 { f32::MAX } else { ((edge - from) / direction).max(0.0) }
+        };
+        let across = room(self.home.x, direction.x, 20.0, W - 20.0);
+        let down = room(self.home.y, direction.y, 40.0, FLOOR - 14.0);
+        self.home + direction * across.min(down).min(470.0)
     }
 
     /// `boss` is where the boss is, for its modules. `hold` stops it moving, but not turning.
     pub fn step(&mut self, target: Vec2, boss: Option<Vec2>, hold: bool) {
+        let was_diving = self.dive().is_some();
         self.age += 1;
         self.flash = self.flash.saturating_sub(1);
+        if self.winding_up() && !self.settled || was_diving && self.dive().is_none() {
+            self.settled = true;
+            self.home = self.at;
+        }
         if self.age >= 0 && !self.locked() {
             if !hold {
                 self.sway += if self.is_boss() { 0.01 } else { 0.02 };
                 // The fleet keeps creeping down.
-                self.home.y = (self.home.y + 0.04).min(if self.is_boss() { 130.0 } else { 230.0 });
+                if !self.settled {
+                    self.home.y = (self.home.y + 0.04).min(if self.is_boss() { 130.0 } else { 230.0 });
+                }
             }
-            if self.is_boss() || matches!(self.kind, Lancer | Tractor | Stalker) {
-                let off = (target - self.at).angle() - self.aim;
-                let off = (off + PI).rem_euclid(TAU) - PI;
-                self.aim += (off * 0.1).clamp(-0.05, 0.05);
+            if matches!(self.kind, Lancer | Tractor | Stalker) {
+                turn(&mut self.aim, target - self.at);
             }
+        }
+        if self.armed().is_some() {
+            self.step_cannons(target);
         }
         if let (Some(place), Some(boss)) = (self.mount, boss) {
             self.at = boss + place;
             return;
         }
         if self.age < 0 {
+            return;
+        }
+        if self.settled {
+            let part = self.dive().unwrap_or(0.0);
+            self.at = self.home + (self.landing() - self.home) * (part * FRAC_PI_2).sin();
             return;
         }
         let entering = (1.0 - self.age as f32 / 80.0).max(0.0);
@@ -338,10 +391,29 @@ impl Ship {
         };
         self.at = self.home
             + v(self.sway.sin() * amplitude, (self.sway * 1.7).cos() * 8.0 - entering * entering * 380.0);
-        if let Some(part) = self.dive() {
-            // There and back again, down to the ground at most.
-            let reach = (self.beam_end() - self.at).len().min(480.0) - 12.0;
-            self.at += Vec2::from_angle(self.aim) * (reach * (part * PI).sin());
+    }
+
+    fn step_cannons(&mut self, target: Vec2) {
+        if self.cannons.is_empty() {
+            return;
+        }
+        for c in &mut self.cannons {
+            c.clock = (c.clock + 1).min(LASER_DONE);
+            if c.clock == LASER_DONE {
+                turn(&mut c.aim, target - (self.at + c.place));
+            }
+        }
+        let every = if self.rage { RAGING_CANNON_EVERY } else { CANNON_EVERY };
+        let gap = every / self.cannons.len() as u32;
+        // Losing the last module also shortens the wait that has already begun.
+        if self.rage {
+            self.next_in = self.next_in.min(gap);
+        }
+        self.next_in = self.next_in.saturating_sub(1);
+        if self.next_in == 0 {
+            self.cannons[self.next_cannon].clock = 0;
+            self.next_cannon = (self.next_cannon + 1) % self.cannons.len();
+            self.next_in = gap;
         }
     }
 
@@ -357,7 +429,7 @@ impl Ship {
         match self.kind {
             Dart if t % 85 == 60 => shots.push(Shot::bolt(muzzle, aim, speed * 1.3)),
             Fan if t % 130 == 80 => fan(muzzle, aim, speed, 5 + 2 * more, shots),
-            Bomber if t % 140 == 70 => shots.push(bomb(muzzle, target)),
+            Bomber if matches!(t % 140, 70 | 90 | 110) => shots.push(grenade(muzzle, target)),
             Hive if t % 170 == 60 => {
                 for x in [-1.8, 1.8] {
                     shots.push(missile(muzzle, x));
@@ -384,15 +456,50 @@ impl Ship {
     }
 }
 
-/// Frames from one laser of a boss to the next.
-const BOSS_LASER_EVERY: u32 = 960;
+/// Frames a laser warns, and then warns and fires.
+const LASER_WARNING: u32 = 60;
+const LASER_DONE: u32 = 100;
+/// Frames from one shot of a big laser to its next, and the same once the boss
+/// has lost its modules. The lasers of a boss take turns, evenly spread. Even six
+/// of them never fire together, as each fires for only 40 frames.
+const CANNON_EVERY: u32 = 960;
+const RAGING_CANNON_EVERY: u32 = CANNON_EVERY / 2;
 
-fn laser_cycle(t: u32) -> Option<Beam> {
+/// Decides which ships the Wardens protect.
+pub fn assign_shields(ships: &mut [Ship]) {
+    for i in 0..ships.len() {
+        if !ships[i].projecting() {
+            ships[i].ward = None;
+            continue;
+        }
+        if ships[i].ward.is_some_and(|id| ships.iter().any(|s| s.id == id)) {
+            continue;
+        }
+        let from = ships[i].at;
+        let distance = |s: &Ship| (s.at - from).len();
+        ships[i].ward = ships
+            .iter()
+            .filter(|s| s.kind != Warden && !s.is_boss() && s.armed().is_some())
+            .filter(|s| ships.iter().all(|other| other.ward != Some(s.id)))
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .map(|s| s.id);
+    }
+}
+
+/// The state of a laser `t` frames after it locked on.
+fn laser(t: i32) -> Option<Beam> {
+    let t = u32::try_from(t).ok()?;
     match t {
-        100..160 => Some(Beam::LaserWarning),
-        160..200 => Some(Beam::Laser),
+        0..LASER_WARNING => Some(Beam::LaserWarning),
+        LASER_WARNING..LASER_DONE => Some(Beam::Laser),
         _ => None,
     }
+}
+
+/// Turns `aim` a little towards the direction of `to`.
+fn turn(aim: &mut f32, to: Vec2) {
+    let off = (to.angle() - *aim + PI).rem_euclid(TAU) - PI;
+    *aim += (off * 0.1).clamp(-0.05, 0.05);
 }
 
 fn fan(at: Vec2, aim: f32, speed: f32, count: i32, shots: &mut Vec<Shot>) {
@@ -407,9 +514,15 @@ fn spiral(at: Vec2, t: u32, speed: f32, arms: u32, shots: &mut Vec<Shot>) {
     }
 }
 
-fn bomb(at: Vec2, target: Vec2) -> Shot {
-    let vx = ((target.x - at.x) / 80.0).clamp(-2.5, 2.5);
-    Shot { kind: ShotKind::Bomb, at, velocity: v(vx, 0.5), fuse: 85 }
+const GRENADE_GRAVITY: f32 = 0.05;
+
+/// Lobbed so that it comes down on the target.
+fn grenade(at: Vec2, target: Vec2) -> Shot {
+    const TOSS: f32 = 1.5;
+    let drop = (target.y - at.y).max(0.0);
+    let flight = (TOSS + (TOSS * TOSS + 2.0 * GRENADE_GRAVITY * drop).sqrt()) / GRENADE_GRAVITY;
+    let vx = ((target.x - at.x) / flight).clamp(-4.0, 4.0);
+    Shot { kind: ShotKind::Grenade, at, velocity: v(vx, -TOSS), fuse: 600 }
 }
 
 fn missile(at: Vec2, vx: f32) -> Shot {
@@ -420,9 +533,9 @@ fn orb(at: Vec2, aim: f32) -> Shot {
     Shot { kind: ShotKind::Orb, at, velocity: Vec2::from_angle(aim) * 2.4, fuse: 75 }
 }
 
-/// Bolts in all directions, leaving out the first `gap`.
-fn ring(at: Vec2, from: f32, count: u32, gap: u32, speed: f32, shots: &mut Vec<Shot>) {
-    for i in gap..count {
+/// Bolts in all directions.
+fn ring(at: Vec2, from: f32, count: u32, speed: f32, shots: &mut Vec<Shot>) {
+    for i in 0..count {
         shots.push(Shot::bolt(at, from + i as f32 * TAU / count as f32, speed));
     }
 }
@@ -461,13 +574,21 @@ pub fn spawn(wave: u32) -> Vec<Ship> {
         let at = v(-300.0, -300.0);
         Ship {
             kind, at, hp, max_hp: hp, age: -(delay as i32) * 25, flash: 0, home, sway: delay as f32,
-            aim: FRAC_PI_2, mount: None, dents: 0, rage: false,
+            aim: FRAC_PI_2, mount: None, dents: 0, rage: false, cannons: vec![], next_cannon: 0, next_in: 240, ward: None, settled: false, id: 0,
         }
     };
 
     let mut ships = vec![];
     if matches!(kinds[0], Mothership | Dreadnought | Overlord) {
-        ships.push(ship(kinds.remove(0), v(W / 2.0, 95.0), 0));
+        let mut boss = ship(kinds.remove(0), v(W / 2.0, 95.0), 0);
+        // One more on every boss, taking turns.
+        let count = wave / 5;
+        let spacing = boss.radius() * 1.6 / count as f32;
+        for i in 0..count {
+            let place = v((i as f32 - (count - 1) as f32 / 2.0) * spacing, boss.radius() * 0.2);
+            boss.cannons.push(Cannon { place, aim: FRAC_PI_2, clock: LASER_DONE });
+        }
+        ships.push(boss);
         for (i, &(kind, x, y)) in modules(wave).iter().enumerate() {
             // Taking turns: their clocks are a second and a half apart.
             let mut module = ship(kind, v(W / 2.0 + x, 95.0), i * 4);
@@ -481,6 +602,9 @@ pub fn spawn(wave: u32) -> Vec<Ship> {
         let in_row = (total - row * PER_ROW).min(PER_ROW);
         let x = W * (col as f32 + 1.0) / (in_row as f32 + 1.0);
         ships.push(ship(kind, v(x, 65.0 + row as f32 * 60.0), i + 1));
+    }
+    for (id, ship) in ships.iter_mut().enumerate() {
+        ship.id = id;
     }
     ships
 }

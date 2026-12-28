@@ -2,18 +2,20 @@
 
 A ragdoll shooter for the Anbernic RG40XX H on its **stock firmware**.
 You are a loose-jointed stick figure who fires from both arms without stopping.
-Shots go wherever your arms point, and they wave about by themselves; brace to aim
-straight up. Sudden moves send you somersaulting, and the ground can trip you,
+Shots go wherever your arms point. Aim them with the right stick; left alone they
+wave about above you. Brace to hold them steady. Sudden moves send you somersaulting, and the ground can trip you,
 prop you up or, if you come down gently or braced, let you stand.
 
 Beat 30 waves to win. There are 12 kinds of alien ship, each with its own weapon,
-and every fifth wave brings a boss with one big laser and smaller weapons as
-modules. The boss is armoured until you have shot them all off. Kills earn points, getting hit costs
+and every fifth wave brings a boss with smaller weapons as modules and big
+lasers: one on the first boss, one more on each after it. A shield protects the boss from most damage until
+you have shot them all off; then its lasers fire twice as often. Kills earn points, getting hit costs
 some, and the ten best scores are kept.
 
 | Handheld | Keyboard | Action |
 |---|---|---|
-| D-pad / stick | Arrows | Move |
+| Left stick / D-pad | W A S D | Move |
+| Right stick | Arrows | Aim |
 | A, B, L1 or R1 | Left Shift | Brace: stiff arms, slower movement |
 | Start | Enter | Pause / continue |
 | A | Space | Choose in menus |

@@ -1,7 +1,7 @@
 //! The hero: points joined by fixed-length bones (Verlet physics). The player
 //! steers his neck. Weak "muscles" keep the body in shape but not upright, so
 //! he somersaults with his own momentum, and what touches the ground pushes
-//! back. Only the arms always reach upwards, and they aim.
+//! back. Only the arms ignore all that: they point where the player aims.
 
 use crate::game::{FLOOR, W};
 use crate::vec2::{Vec2, v};
@@ -48,10 +48,16 @@ const BODY_GRAVITY: f32 = 0.1 * SIZE;
 /// Muscle strength of the arms when not bracing: lower is floppier, but below
 /// about 0.025 they can no longer hold themselves up.
 const LOOSE: f32 = 0.15;
+/// How far each arm is from the middle.
+const SHOULDER: f32 = 3.0 * SIZE;
+/// How far each forearm leans outwards; 0.0 makes the arms parallel.
+const SPREAD: f32 = 0.4 * SIZE;
 /// Both arms wave from side to side together, unless bracing: how far, in
 /// radians, in the air and when standing, and how many frames a wave takes.
 const AIR_WAVE: f32 = 0.275;
 const STANDING_WAVE: f32 = 0.55;
+/// How much of the wave is left while the player aims.
+const AIMED_WAVE: f32 = 0.3;
 const WAVE_FRAMES: f32 = 100.0;
 /// Frames for which he still counts as standing after his feet leave the
 /// ground, so that small bounces do not matter.
@@ -106,6 +112,12 @@ pub struct Ragdoll {
     pub rotation: f32,
     /// Change of `rotation` in the last step.
     pub spin: f32,
+    /// Direction to point the arms in; zero means upwards, waving.
+    pub aim: Vec2,
+    /// Where the arms point apart from the wave: 0 is up, positive clockwise.
+    arms: f32,
+    /// Follows whether he is aiming smoothly, 0.0..=1.0.
+    focus: f32,
     /// Position in the arm wave, 0.0..1.0.
     wave: f32,
     /// Frames left in which he counts as standing.
@@ -124,7 +136,7 @@ impl Ragdoll {
         let joints = offsets.map(|o| at + o);
         Ragdoll {
             joints, previous: joints, anchor: at, velocity: Vec2::default(), rotation: 0.0, spin: 0.0,
-            wave: 0.0, footing: 0, grounded: 0.0,
+            aim: Vec2::default(), arms: 0.0, focus: 0.0, wave: 0.0, footing: 0, grounded: 0.0,
         }
     }
 
@@ -252,13 +264,24 @@ impl Ragdoll {
         self.footing = if self.on_his_feet() { FOOTING_FRAMES } else { self.footing.saturating_sub(1) };
         let standing = if self.footing > 0 { 1.0 } else { 0.0 };
         self.grounded += (standing - self.grounded) * FOOTING_EASE;
-        let width = AIR_WAVE + (STANDING_WAVE - AIR_WAVE) * self.grounded;
+        // Swing round to the aim quickly, and back up more gently.
+        let aiming = self.aim.len() > 0.1;
+        self.focus += (if aiming { 1.0 } else { 0.0 } - self.focus) * 0.15;
+        let (wanted, ease) = if aiming { (self.aim.x.atan2(-self.aim.y), 0.25) } else { (0.0, 0.08) };
+        let off = (wanted - self.arms + PI).rem_euclid(TAU) - PI;
+        self.arms = (self.arms + off * ease + PI).rem_euclid(TAU) - PI;
+
+        let calm = 1.0 - (1.0 - AIMED_WAVE) * self.focus;
+        let width = (AIR_WAVE + (STANDING_WAVE - AIR_WAVE) * self.grounded) * calm;
         self.wave = (self.wave + 1.0 / WAVE_FRAMES).fract();
-        let sway = if braced { 0.0 } else { (self.wave * TAU).sin() * width };
+        let sway = if braced { 0.0 } else { (self.wave * TAU).sin() * width } + self.arms;
         for (i, sign) in [(0, -1.0), (1, 1.0)] {
-            // Straight up from the shoulders and almost parallel.
-            let (strength, lean) = if braced { (0.4, 0.0) } else { (LOOSE, 1.5 * SIZE) };
-            let elbow = neck + v(sign * 4.0 * SIZE, -ARM * 0.9).rotated(sway);
+            // Straight out from the shoulders and spread only slightly, so that
+            // both can hit one ship.
+            let strength = if braced { 0.4 } else { LOOSE + 0.1 * self.focus };
+            // The weight of raised arms bends them inwards a little; make up for it.
+            let lean = if braced { 0.0 } else { SPREAD + 0.7 * SIZE * sway.cos().max(0.0) };
+            let elbow = neck + v(sign * SHOULDER, -ARM * 0.95).rotated(sway);
             self.pull(ELBOWS[i], elbow, strength);
             self.pull(HANDS[i], elbow + v(sign * lean, -ARM).rotated(sway), strength);
         }
@@ -456,6 +479,27 @@ mod tests {
                 assert!(right_most - left_most < 5.0);
             } else {
                 assert!((-20.0..-8.0).contains(&left_most) && (8.0..20.0).contains(&right_most));
+            }
+        }
+    }
+
+    #[test]
+    fn arms_follow_the_aim_and_return_upwards() {
+        for braced in [false, true] {
+            for i in 0..16 {
+                let aim = Vec2::from_angle(i as f32 * TAU / 16.0);
+                let mut r = Ragdoll::new(v(320.0, 250.0));
+                let worst = |r: &Ragdoll, d: Vec2| r.muzzles().iter().map(|m| m.1.dot(d)).fold(1.0, f32::min);
+                r.aim = aim;
+                for t in 0..200 {
+                    r.step(Vec2::default(), braced, false);
+                    assert!(t < 40 || worst(&r, aim) > 0.9, "braced {braced}, {aim:?}: {}", worst(&r, aim));
+                }
+                r.aim = Vec2::default();
+                for _ in 0..120 {
+                    r.step(Vec2::default(), braced, false);
+                }
+                assert!(worst(&r, v(0.0, -1.0)) > 0.85, "back up");
             }
         }
     }

@@ -22,6 +22,8 @@ const WAVE_HEAL: u32 = 25;
 const MAX_SPARKS: usize = 250;
 /// Points lost for each point of damage.
 const PENALTY: u32 = 5;
+/// Space between a ship and the shield around it.
+pub const SHIELD_GAP: f32 = 13.0;
 /// Hits it takes to do one point of damage to a boss that still has modules.
 const ARMOR: u32 = 4;
 
@@ -37,7 +39,9 @@ pub struct Input {
     /// Movement, each in -1.0..=1.0.
     pub dx: f32,
     pub dy: f32,
-    /// Held: stiffen the arms to aim straight up, and move slower.
+    /// Direction to point the arms in; zero lets them wave upwards.
+    pub aim: Vec2,
+    /// Held: stiffen the arms to aim steadily, and move slower.
     pub brace: bool,
     /// True only on the frame Start was pressed: pause or continue.
     pub start: bool,
@@ -142,6 +146,7 @@ impl Game {
         if steer.len() > 1.0 {
             steer = steer.unit();
         }
+        self.hero.aim = input.aim;
         self.hero.step(steer, input.brace, !alive);
         if alive {
             self.shoot();
@@ -175,6 +180,11 @@ impl Game {
         self.score = self.score.saturating_add_signed(points);
         let at = v(at.x.clamp(30.0, W - 30.0), at.y.clamp(40.0, FLOOR - 20.0));
         self.popups.push(Popup { at, points, life: 50 });
+    }
+
+    /// Every shield that is up: the Warden and the ship it protects.
+    pub fn shields(&self) -> impl Iterator<Item = (&Ship, &Ship)> {
+        self.ships.iter().filter_map(|w| Some((w, self.ships.iter().find(|s| Some(s.id) == w.ward)?)))
     }
 
     fn sound(&mut self, sfx: Sfx) {
@@ -229,11 +239,16 @@ impl Game {
         // The boss comes first in the list, so its modules follow without delay.
         let mut boss = None;
         for ship in &mut ships {
-            let (beam_before, dive_before) = (ship.beam(), ship.dive());
+            let (rays_before, dive_before) = (ship.rays(), ship.dive());
             ship.step(self.hero.joints[NECK], boss, hold && ship.is_boss());
             if ship.is_boss() {
                 boss = Some(ship.at);
-                ship.rage = modules == 0;
+                if modules == 0 && !ship.rage {
+                    // The shield bursts.
+                    ship.rage = true;
+                    self.burst(ship.at, 60, 0xc8a0ff);
+                    self.sound(Sfx::BombBurst);
+                }
             }
             if !alive {
                 continue;
@@ -241,8 +256,9 @@ impl Game {
             if ship.dive().is_some() && dive_before.is_none() {
                 self.sound(Sfx::Missile);
             }
-            if ship.beam() != beam_before {
-                match ship.beam() {
+            let rays = ship.rays();
+            for (ray, before) in rays.iter().zip(rays_before) {
+                match ray.beam.filter(|_| ray.beam != before.beam) {
                     Some(Beam::LaserWarning) => self.sound(Sfx::LaserWarning),
                     Some(Beam::Laser) => self.sound(Sfx::Laser),
                     Some(Beam::Tractor) => self.sound(Sfx::Tractor),
@@ -256,33 +272,31 @@ impl Game {
                 let missile = shot.kind == ShotKind::Missile;
                 self.sound(if missile { Sfx::Missile } else { Sfx::AlienShot });
             }
-            match ship.beam() {
-                Some(Beam::Laser) => {
-                    let reach = ship.beam_reach();
-                    let struck = (0..self.hero.joints.len()).find(|&i| {
-                        ship.beam_offset(self.hero.joints[i]).is_some_and(|off| off.abs() < reach)
-                    });
-                    if let Some(joint) = struck {
-                        self.hurt(20, joint, Vec2::from_angle(ship.aim) * 5.0);
-                    }
-                }
-                Some(Beam::Tractor) => {
-                    // Pulls every limb in the beam, and so drags the hero along.
-                    let pull = Vec2::from_angle(ship.aim) * -1.0;
-                    for i in 0..self.hero.joints.len() {
-                        let j = self.hero.joints[i];
-                        if ship.beam_offset(j).is_some_and(|off| off.abs() < ship.beam_reach()) {
-                            self.hero.kick(i, pull * 0.45);
-                            self.hero.velocity += pull * 0.045;
+            for ray in &rays {
+                let ahead = Vec2::from_angle(ray.aim);
+                match ray.beam {
+                    Some(Beam::Laser) => {
+                        if let Some(joint) = self.hero.joints.iter().position(|&j| ray.hits(j)) {
+                            self.hurt(20, joint, ahead * 5.0);
                         }
                     }
+                    Some(Beam::Tractor) => {
+                        // Pulls every limb in the beam, and so drags the hero along.
+                        for i in 0..self.hero.joints.len() {
+                            if ray.hits(self.hero.joints[i]) {
+                                self.hero.kick(i, ahead * -0.45);
+                                self.hero.velocity += ahead * -0.045;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
             if let Some(joint) = self.hero.touched_by(ship.at, ship.radius() * 0.8) {
                 self.hurt(12, joint, (hero - ship.at).unit() * 6.0);
             }
         }
+        aliens::assign_shields(&mut ships);
         self.ships = ships;
     }
 
@@ -303,6 +317,9 @@ impl Game {
                 s.burst(&mut shrapnel);
                 return false;
             }
+            if s.kind == ShotKind::Grenade && s.at.y >= FLOOR {
+                self.burst(s.at, 5, 0x8a94a8);
+            }
             s.fuse > 0 && s.at.y < FLOOR && s.at.y > -60.0 && s.at.x > -30.0 && s.at.x < W + 30.0
         });
         shots.append(&mut shrapnel);
@@ -311,7 +328,7 @@ impl Game {
 
     fn step_bullets(&mut self) {
         let mut bullets = std::mem::take(&mut self.bullets);
-        let shields: Vec<_> = self.ships.iter().filter_map(|s| s.shield().map(|radius| (s.at, radius))).collect();
+        let shields: Vec<_> = self.shields().map(|(_, s)| (s.at, s.radius() + SHIELD_GAP)).collect();
         let armored = self.ships.iter().any(|s| s.mount.is_some());
         bullets.retain_mut(|b| {
             b.velocity.y += BULLET_GRAVITY;
@@ -336,7 +353,7 @@ impl Game {
                 .position(|s| s.fragile() && (s.at - b.at).len() < s.radius() + 5.0);
             if let Some(i) = target {
                 let s = self.shots.swap_remove(i);
-                self.award(20, s.at);
+                // No points: a ship left alive would be an endless supply.
                 self.sound(Sfx::BombBurst);
                 self.burst(s.at, 8, 0xffb060);
                 return false;
@@ -402,7 +419,7 @@ mod tests {
     use crate::aliens::{Kind, WAVES};
     use std::collections::HashSet;
 
-    const START: Input = Input { dx: 0.0, dy: 0.0, brace: false, start: true };
+    const START: Input = Input { dx: 0.0, dy: 0.0, aim: v(0.0, 0.0), brace: false, start: true };
 
     /// Stays under the nearest ship; if `dodge`, sidesteps shots and lasers.
     fn bot(g: &Game, dodge: bool) -> Input {
@@ -417,13 +434,15 @@ mod tests {
                 dx = if d.x > 0.0 { 1.0 } else { -1.0 };
             }
         }
-        for s in g.ships.iter().filter(|_| dodge) {
-            let Some(off) = s.beam_offset(me) else { continue };
-            if matches!(s.beam(), Some(Beam::Laser | Beam::LaserWarning)) && off.abs() < s.beam_reach() + 40.0 {
+        for ray in g.ships.iter().filter(|_| dodge).flat_map(Ship::rays) {
+            let Some(off) = ray.offset(me) else { continue };
+            if matches!(ray.beam, Some(Beam::Laser | Beam::LaserWarning)) && off.abs() < ray.reach + 40.0 {
                 dx = if off > 0.0 { 1.0 } else { -1.0 };
             }
         }
-        Input { dx, dy: if me.y < 370.0 { 0.5 } else { 0.0 }, brace: (g.frame / 60).is_multiple_of(2), start: false }
+        // Straight up at what is above; otherwise right at it.
+        let aim = near.map(|s| s.at - me).filter(|d| d.y > -150.0).unwrap_or_default();
+        Input { dx, dy: if me.y < 370.0 { 0.5 } else { 0.0 }, aim, brace: (g.frame / 60).is_multiple_of(2), start: false }
     }
 
     #[test]
@@ -484,7 +503,7 @@ mod tests {
                 for _ in 0..1200 {
                     ship.step(v(320.0, 380.0), Some(v(320.0, 95.0)), false);
                     ship.fire(v(320.0, 380.0), 0.0, &mut shots);
-                    beamed |= ship.beam().is_some() || ship.dive().is_some();
+                    beamed |= ship.rays()[0].beam.is_some() || ship.dive().is_some();
                 }
                 assert!(beamed || !shots.is_empty(), "{:?} never attacks", ship.kind);
                 assert!((0.0..=W).contains(&ship.at.x) && ship.at.y > 0.0, "{:?} left the screen", ship.kind);
@@ -492,19 +511,23 @@ mod tests {
         }
     }
 
+    fn beam(ship: &Ship) -> Option<Beam> {
+        ship.rays()[0].beam
+    }
+
     #[test]
     fn beam_ships_aim_at_the_hero_then_freeze_until_done() {
         for (wave, kind) in [(4, Kind::Lancer), (7, Kind::Tractor)] {
             let mut ship = aliens::spawn(wave).into_iter().find(|s| s.kind == kind).unwrap();
             let hero = v(80.0, 400.0);
-            while ship.beam().is_none() {
+            while beam(&ship).is_none() {
                 ship.step(hero, None, false);
             }
-            assert!(ship.beam_offset(hero).unwrap().abs() < 15.0, "{kind:?} aimed at the hero");
+            assert!(ship.rays()[0].offset(hero).unwrap().abs() < 15.0, "{kind:?} aimed at the hero");
             let (at, aim) = (ship.at, ship.aim);
             // The hero runs away, but the ship has already chosen.
             let mut frames = 0;
-            while ship.beam().is_some() {
+            while beam(&ship).is_some() {
                 assert_eq!((ship.at, ship.aim), (at, aim));
                 ship.step(v(600.0, 300.0), None, false);
                 frames += 1;
@@ -525,7 +548,7 @@ mod tests {
             g.ships = aliens::spawn(7);
             g.ships.retain(|s| s.kind == Kind::Tractor);
             g.hero = Ragdoll::new(v(120.0, 380.0));
-            while g.ships[0].beam().is_none() {
+            while beam(&g.ships[0]).is_none() {
                 g.ships[0].hp = 1000;
                 g.step(Input::default());
             }
@@ -543,25 +566,58 @@ mod tests {
     }
 
     #[test]
-    fn bosses_aim_their_laser_and_fire_nothing_else() {
+    fn each_boss_has_one_more_laser_and_they_take_turns() {
         for wave in (5..=LAST_WAVE).step_by(5) {
-            let mut boss = aliens::spawn(wave).swap_remove(0);
-            let (hero, mut shots, mut starts) = (v(120.0, 400.0), vec![], vec![]);
-            for t in 0..3000 {
-                let (beam, at, aim) = (boss.beam(), boss.at, boss.aim);
-                // Even while its modules hold it still, it keeps aiming.
-                boss.step(hero, None, wave == 10);
-                boss.fire(hero, 1.0, &mut shots);
-                if beam.is_none() && boss.beam().is_some() {
-                    assert!(boss.beam_offset(hero).unwrap().abs() < 15.0);
-                    starts.push(t);
-                } else if beam.is_some() && boss.beam().is_some() {
-                    assert_eq!((boss.at, boss.aim), (at, aim));
+            for rage in [false, true] {
+                let mut boss = aliens::spawn(wave).swap_remove(0);
+                boss.rage = rage;
+                let count = boss.rays().len();
+                assert_eq!(count, wave as usize / 5);
+                let (hero, mut shots, mut starts) = (v(120.0, 400.0), vec![], vec![]);
+                for t in 0..6000 {
+                    let (before, at) = (boss.rays(), boss.at);
+                    // Even while its modules hold it still, it keeps aiming.
+                    boss.step(hero, None, wave == 10);
+                    boss.fire(hero, 1.0, &mut shots);
+                    for (old, new) in before.iter().zip(boss.rays()) {
+                        if old.beam.is_none() && new.beam.is_some() {
+                            assert!(new.offset(hero).unwrap().abs() < 15.0, "aimed");
+                            assert_eq!(new.beam, Some(Beam::LaserWarning));
+                            starts.push(t);
+                        } else if old.beam.is_some() && new.beam.is_some() {
+                            assert_eq!((boss.at, new.aim), (at, old.aim), "locked");
+                        }
+                    }
                 }
+                assert!(shots.is_empty());
+                // Every laser fires each 16 s, or 8 s, and they are evenly spread.
+                let gap = if rage { 480 } else { 960 } / count as i32;
+                assert!(starts.len() > 5 && starts.windows(2).all(|s| s[1] - s[0] == gap), "{starts:?}");
             }
-            assert!(shots.is_empty());
-            assert_eq!(starts.len(), 3);
-            assert!(starts.windows(2).all(|s| s[1] - s[0] == 960));
+        }
+    }
+
+    #[test]
+    fn stalkers_stay_where_they_land() {
+        let mut ship = aliens::spawn(14).into_iter().find(|s| s.kind == Kind::Stalker).unwrap();
+        let heroes = [v(100.0, 440.0), v(600.0, 440.0), v(300.0, 100.0)];
+        let mut start = v(0.0, 0.0);
+        for hero in heroes {
+            while ship.dive().is_none() {
+                start = ship.at;
+                ship.step(hero, None, false);
+            }
+            let goal = ship.landing();
+            while ship.dive().is_some() {
+                ship.step(hero, None, false);
+            }
+            assert!((ship.at - goal).len() < 2.0 && (goal - start).len() > 100.0);
+            assert!((20.0..=W - 20.0).contains(&ship.at.x) && (39.0..FLOOR).contains(&ship.at.y));
+            let landed = ship.at;
+            for _ in 0..140 {
+                ship.step(hero, None, false);
+                assert!((ship.at - landed).len() < 0.01, "rests");
+            }
         }
     }
 
@@ -622,24 +678,88 @@ mod tests {
     }
 
     #[test]
-    fn warden_shields_its_neighbours() {
-        let mut g = Game::at_wave(18);
-        g.ships = aliens::spawn(18);
-        g.ships.retain(|s| matches!(s.kind, Kind::Warden | Kind::Spinner));
-        while g.ships[0].shield().is_none() {
-            g.ships[0].step(v(0.0, 0.0), None, false);
+    fn wardens_shield_another_ship_but_never_themselves() {
+        let mut g = Game::at_wave(24);
+        g.banner = 0;
+        g.ships = aliens::spawn(24);
+        let is_warden = |s: &Ship| s.kind == Kind::Warden;
+        while g.shields().count() < 2 {
+            g.health = MAX_HEALTH;
+            g.step(Input::default());
+            g.bullets.clear();
         }
-        let warden = g.ships[0].at;
-        g.ships.truncate(2);
-        g.ships[1].at = warden + v(40.0, 0.0);
-        let hp = g.ships[1].hp;
-        g.bullets.push(Bullet { at: g.ships[1].at, velocity: v(0.0, 0.0) });
+        let wards: Vec<usize> = g.shields().map(|(w, s)| {
+            assert!(is_warden(w) && !is_warden(s));
+            s.id
+        }).collect();
+        assert_ne!(wards[0], wards[1]);
+        g.shots.clear();
+        let shoot = |g: &mut Game, id: usize| {
+            let find = |g: &Game| g.ships.iter().position(|s| s.id == id).unwrap();
+            let i = find(g);
+            // Out of the way of the other bubbles.
+            g.ships[i].at = v(320.0, 300.0);
+            let hp = g.ships[i].hp;
+            g.bullets = vec![Bullet { at: g.ships[i].at, velocity: v(0.0, 0.0) }];
+            g.step_bullets();
+            assert!(g.bullets.is_empty());
+            hp - g.ships[find(g)].hp
+        };
+        assert_eq!(shoot(&mut g, wards[0]), 0);
+        let warden = g.ships.iter().find(|s| is_warden(s)).unwrap().id;
+        g.ships.iter_mut().find(|s| s.id == wards[0]).unwrap().at = v(100.0, 100.0);
+        assert_eq!(shoot(&mut g, warden), 1);
+        // With only Wardens left there is nobody to protect.
+        g.ships.retain(is_warden);
+        aliens::assign_shields(&mut g.ships);
+        assert_eq!(g.shields().count(), 0);
+    }
+
+    #[test]
+    fn shooting_down_projectiles_earns_nothing() {
+        let mut g = Game::at_wave(6);
+        g.shots = vec![Shot { kind: ShotKind::Missile, at: v(200.0, 200.0), velocity: v(0.0, 0.0), fuse: 300 }];
+        g.bullets = vec![Bullet { at: v(200.0, 200.0), velocity: v(0.0, 0.0) }];
         g.step_bullets();
-        assert!(g.bullets.is_empty() && g.ships[1].hp == hp);
-        g.ships.remove(0);
-        g.bullets.push(Bullet { at: g.ships[0].at, velocity: v(0.0, 0.0) });
-        g.step_bullets();
-        assert_eq!(g.ships[0].hp, hp - 1);
+        assert!(g.shots.is_empty() && g.popups.is_empty());
+        assert_eq!(g.score, 0);
+    }
+
+    #[test]
+    fn grenades_reach_the_hero_and_never_burst() {
+        let mut g = Game::at_wave(3);
+        g.banner = 0;
+        g.ships = aliens::spawn(3);
+        g.ships.retain(|s| s.kind == Kind::Bomber);
+        g.ships.truncate(1);
+        // The hero moves on after each throw, and the next one follows him.
+        let heroes = [v(150.0, 400.0), v(300.0, 380.0), v(500.0, 400.0)];
+        let mut thrown = vec![];
+        for t in 0..300 {
+            let hero = heroes[thrown.len().min(2)];
+            g.ships[0].step(hero, None, false);
+            let before = g.shots.len();
+            g.ships[0].fire(hero, 0.0, &mut g.shots);
+            assert!(g.shots.len() <= before + 1, "one at a time");
+            if g.shots.len() > before {
+                thrown.push(t);
+            }
+            if thrown.len() == 3 {
+                break;
+            }
+        }
+        assert_eq!((thrown[1] - thrown[0], thrown[2] - thrown[1]), (20, 20));
+        g.ships.clear();
+        g.hero = Ragdoll::new(v(600.0, 100.0));
+        let mut nearest = [f32::MAX; 3];
+        for _ in 0..600 {
+            g.step_shots();
+            assert!(g.shots.len() <= 3, "nothing comes out of them");
+            for (hero, near) in heroes.iter().zip(&mut nearest) {
+                *near = g.shots.iter().map(|s| (s.at - *hero).len()).fold(*near, f32::min);
+            }
+        }
+        assert!(g.shots.is_empty() && nearest.iter().all(|&n| n < 8.0), "missed by {nearest:?}");
     }
 
     #[test]

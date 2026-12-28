@@ -4,6 +4,7 @@ use crate::audio::Sfx;
 use crate::game::{Game, Input, State};
 use crate::platform::Controls;
 use crate::scores::{Scores, VERSION};
+use crate::vec2::v;
 
 pub const MENU: [&str; 3] = ["PLAY", "HIGH SCORES", "QUIT"];
 /// Letters to choose from when entering a name.
@@ -51,7 +52,8 @@ impl Buttons {
     fn update(&mut self, now: Controls) -> Pressed {
         let direction = |c: &Controls| {
             let sign = |v: f32| (v > 0.5) as i32 - (v < -0.5) as i32;
-            (sign(c.dx), sign(c.dy))
+            // Either stick, or on the PC either set of keys, works in menus.
+            (sign(c.dx + c.aim_x), sign(c.dy + c.aim_y))
         };
         let (x, y) = direction(&now);
         self.held_for = if (x, y) == direction(&self.last) { self.held_for + 1 } else { 0 };
@@ -106,7 +108,9 @@ impl App {
                 click = false;
                 let over = self.game.over_for >= OVER_FRAMES;
                 let give_up = self.game.state == State::Paused && p.back;
-                self.game.step(Input { dx: c.dx, dy: c.dy, brace: c.brace, start: p.start });
+                self.game.step(Input {
+                    dx: c.dx, dy: c.dy, aim: v(c.aim_x, c.aim_y), brace: c.brace, start: p.start,
+                });
                 self.sounds.append(&mut self.game.sounds);
                 if give_up || (over && p.confirm) {
                     if self.scores.qualifies(self.game.score) {
@@ -193,7 +197,9 @@ mod tests {
     use super::*;
     use crate::game::MAX_HEALTH;
 
-    const NONE: Controls = Controls { dx: 0.0, dy: 0.0, brace: false, start: false, confirm: false, back: false, quit: false };
+    const NONE: Controls = Controls {
+        dx: 0.0, dy: 0.0, aim_x: 0.0, aim_y: 0.0, brace: false, start: false, confirm: false, back: false, quit: false,
+    };
     const A: Controls = Controls { confirm: true, brace: true, ..NONE };
     const B: Controls = Controls { back: true, brace: true, ..NONE };
     const START: Controls = Controls { start: true, ..NONE };

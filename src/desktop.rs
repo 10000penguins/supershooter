@@ -19,8 +19,10 @@ impl Platform {
         let key = |k| self.window.is_key_down(k);
         let axis = |neg, pos| key(pos) as i32 as f32 - key(neg) as i32 as f32;
         Controls {
-            dx: axis(Key::Left, Key::Right),
-            dy: axis(Key::Up, Key::Down),
+            dx: axis(Key::A, Key::D),
+            dy: axis(Key::W, Key::S),
+            aim_x: axis(Key::Left, Key::Right),
+            aim_y: axis(Key::Up, Key::Down),
             brace: key(Key::LeftShift),
             start: key(Key::Enter),
             confirm: key(Key::Space),

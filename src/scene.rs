@@ -1,9 +1,9 @@
 //! Draws the game.
 
-use crate::aliens::{Beam, Kind, Ship, ShotKind};
+use crate::aliens::{Beam, Kind, Ray, Ship, ShotKind};
 use crate::app::{App, MENU, OVER_FRAMES, Screen};
 use crate::canvas::Canvas;
-use crate::game::{FLOOR, Game, H, MAX_HEALTH, State, W};
+use crate::game::{FLOOR, Game, H, MAX_HEALTH, SHIELD_GAP, State, W};
 use crate::ragdoll::{BONES, HANDS, HEAD, HEAD_RADIUS, NECK, SIZE};
 use crate::scores::{TOP, VERSION};
 use crate::vec2::{Vec2, v};
@@ -104,7 +104,12 @@ fn world(c: &mut Canvas, g: &Game) {
     sky(c);
 
     for s in &g.ships {
-        beam(c, s, g.frame);
+        for ray in s.rays() {
+            beam(c, &ray, g.frame);
+        }
+        if s.winding_up() && (g.frame / 4).is_multiple_of(2) {
+            c.beam(s.at, s.landing(), 2.0, 0xffa030);
+        }
     }
     let boss = g.ships.iter().find(|s| s.is_boss()).map(|s| s.at);
     for s in &g.ships {
@@ -118,11 +123,24 @@ fn world(c: &mut Canvas, g: &Game) {
             c.circle(s.at.x, s.at.y, s.radius() + 5.0, 0x4a5268);
         }
         ship(c, s);
-    }
-    for s in &g.ships {
-        if let Some(radius) = s.shield() {
-            shield(c, s.at, radius, g.frame);
+        if s.is_boss() && !s.rage {
+            // Its modules are drawn later, so they are outside the shield.
+            shield(c, s.at, s.radius() + 5.0, g.frame, 0x9060e0);
         }
+    }
+    for (warden, s) in g.shields() {
+        let radius = s.radius() + SHIELD_GAP;
+        // Pulses run along the line, from the Warden to the bubble.
+        let d = s.at - warden.at;
+        let (ahead, length) = (d.unit(), (d.len() - radius).max(0.0));
+        c.beam(warden.at, warden.at + ahead * length, 2.0, 0x3c90c8);
+        let mut t = (g.frame % 12) as f32 * 2.0;
+        while t < length {
+            let at = warden.at + ahead * t;
+            c.circle(at.x, at.y, 2.5, 0xd0f4ff);
+            t += 24.0;
+        }
+        shield(c, s.at, radius, g.frame, 0x3c90c8);
     }
     for b in &g.bullets {
         c.line(b.at, b.at - b.velocity * 0.4, 2.0, 0xffe45c);
@@ -149,10 +167,10 @@ fn world(c: &mut Canvas, g: &Game) {
                 let lit = if s.fuse < 60 { s.fuse / 3 % 2 == 0 } else { s.fuse / 20 % 2 == 0 };
                 c.circle(s.at.x, s.at.y, 3.0, if lit { 0xff4040 } else { 0x702020 });
             }
-            ShotKind::Bomb => {
-                c.circle(s.at.x, s.at.y, 8.0, 0x8a94a8);
+            ShotKind::Grenade => {
+                c.circle(s.at.x, s.at.y, 7.0, 0x8a94a8);
                 let blink = s.fuse / 6 % 2 == 0;
-                c.circle(s.at.x, s.at.y, 4.0, if blink { 0xff5030 } else { 0x402020 });
+                c.circle(s.at.x, s.at.y, 3.5, if blink { 0xff5030 } else { 0x402020 });
             }
             ShotKind::Missile => {
                 let d = s.velocity.unit();
@@ -171,12 +189,12 @@ fn world(c: &mut Canvas, g: &Game) {
 }
 
 /// A flickering bubble, drawn as a ring of short strokes.
-fn shield(c: &mut Canvas, at: Vec2, radius: f32, frame: u32) {
+fn shield(c: &mut Canvas, at: Vec2, radius: f32, frame: u32, color: u32) {
     const PARTS: u32 = 28;
     let point = |i: u32| at + Vec2::from_angle(i as f32 * std::f32::consts::TAU / PARTS as f32) * radius;
     for i in 0..PARTS {
         let bright = (i + frame / 4) % 7 < 2;
-        c.line(point(i), point(i + 1), 3.0, if bright { 0xd0f4ff } else { 0x3c90c8 });
+        c.line(point(i), point(i + 1), 3.0, if bright { 0xe0f0ff } else { color });
     }
 }
 
@@ -212,29 +230,28 @@ fn hero(c: &mut Canvas, g: &Game) {
     }
 }
 
-fn beam(c: &mut Canvas, s: &Ship, frame: u32) {
-    let width = s.beam_reach() * 2.0;
-    match s.beam() {
-        Some(Beam::LaserWarning) if (frame / 4).is_multiple_of(2) => c.beam(s.at, s.beam_end(), 2.0, 0xff5050),
+fn beam(c: &mut Canvas, r: &Ray, frame: u32) {
+    let (width, from, end) = (r.reach * 2.0, r.from, r.end());
+    match r.beam {
+        Some(Beam::LaserWarning) if (frame / 4).is_multiple_of(2) => c.beam(from, end, 2.0, 0xff5050),
         Some(Beam::Laser) => {
-            c.beam(s.at, s.beam_end(), width, 0xd02840);
-            c.beam(s.at, s.beam_end(), width * 0.5, 0xffd0d0);
+            c.beam(from, end, width, 0xd02840);
+            c.beam(from, end, width * 0.5, 0xffd0d0);
         }
         Some(Beam::Tractor) => {
             // Rungs travel up the beam, towards the ship.
-            let ahead = Vec2::from_angle(s.aim);
+            let ahead = Vec2::from_angle(r.aim);
             let side = v(ahead.y, -ahead.x) * (width / 2.0);
-            let length = (s.beam_end() - s.at).len();
+            let length = (end - from).len();
             let mut t = 40.0 - (frame % 20) as f32 * 2.0;
             while t < length {
-                let middle = s.at + ahead * t;
+                let middle = from + ahead * t;
                 c.beam(middle - side, middle + side, 3.0, 0x4fd07a);
                 t += 40.0;
             }
-            c.beam(s.at + side, s.beam_end() + side, 2.0, 0x2f7a4a);
-            c.beam(s.at - side, s.beam_end() - side, 2.0, 0x2f7a4a);
+            c.beam(from + side, end + side, 2.0, 0x2f7a4a);
+            c.beam(from - side, end - side, 2.0, 0x2f7a4a);
         }
-        None if (frame / 4).is_multiple_of(2) && s.winding_up() => c.beam(s.at, s.beam_end(), 2.0, 0xffa030),
         _ => {}
     }
 }
@@ -242,7 +259,7 @@ fn beam(c: &mut Canvas, s: &Ship, frame: u32) {
 fn ship(c: &mut Canvas, s: &Ship) {
     let hue = |color| if s.flash > 6 { WHITE } else { color };
     // Drawn pointing along its aim, which is down for most. Bosses stay
-    // level; only their cannon turns.
+    // level; only their cannons turn.
     let ahead = if s.is_boss() { v(0.0, 1.0) } else { Vec2::from_angle(s.aim) };
     let p = |x: f32, y: f32| s.at + ahead * y + v(ahead.y, -ahead.x) * x;
     let mut line = |a: Vec2, b: Vec2, w: f32, color| c.line(a, b, w, hue(color));
@@ -360,18 +377,22 @@ fn ship(c: &mut Canvas, s: &Ship) {
                 line(p(side * 66.0, -64.0), p(side * 54.0, -84.0), 7.0, 0x62b89c);
             }
             // One great eye that watches the hero, red with rage.
-            let look = Vec2::from_angle(s.aim).x * 14.0;
+            let look = s.rays().first().map_or(0.0, |r| Vec2::from_angle(r.aim).x * 14.0);
             line(p(-16.0, -26.0), p(16.0, -26.0), 36.0, 0xe8f4e0);
             line(p(look, -24.0), p(look, -24.0), 24.0, if s.rage { 0xe02020 } else { 0xd09020 });
             line(p(look, -24.0), p(look, -24.0), 10.0, 0x101810);
         }
     }
     if s.is_boss() {
-        let aim = Vec2::from_angle(s.aim);
-        let glow = if s.beam().is_some() { 0xff5050 } else { 0x802838 };
-        c.line(s.at + aim * 18.0, s.at + aim * 40.0, 24.0, 0x1c1828);
-        c.line(s.at + aim * 40.0, s.at + aim * 42.0, 12.0, glow);
-        let (full, top) = (s.radius() * 2.2, s.at.y - s.radius() - 8.0);
+        let cannons = s.rays();
+        let size = if cannons.len() == 1 { 1.4 } else { 1.0 };
+        for ray in cannons {
+            let aim = Vec2::from_angle(ray.aim) * size;
+            let glow = if ray.beam.is_some() { 0xff5050 } else { 0x802838 };
+            c.line(ray.from, ray.from + aim * 20.0, 15.0 * size, 0x1c1828);
+            c.line(ray.from + aim * 20.0, ray.from + aim * 21.0, 8.0 * size, glow);
+        }
+        let (full, top) = (s.radius() * 2.2, (s.at.y - s.radius() - 14.0).max(5.0));
         let width = full * s.hp as f32 / s.max_hp as f32;
         c.rect(s.at.x, top, full + 4.0, 9.0, 0x30264e);
         c.rect(s.at.x - (full - width) / 2.0, top, width, 5.0, 0xff5078);
