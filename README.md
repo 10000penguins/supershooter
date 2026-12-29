@@ -21,6 +21,7 @@ some, and every player's ten best scores are kept.
 | A | Space | Choose in menus |
 | B | Backspace | Back in menus; give up while paused |
 | Menu, or Start+Select | Escape | Quit |
+| Volume buttons | | Volume, through the firmware's own helper |
 
 ## Put it on the handheld
 
