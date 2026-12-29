@@ -1,6 +1,6 @@
 //! Alien ships, their weapons, and the list of waves.
 
-use crate::game::{FLOOR, W};
+use crate::game::{FLOOR, H, W};
 use crate::vec2::{Vec2, v};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -22,9 +22,10 @@ pub enum Kind {
     Tractor,
     /// Bolts that snake from side to side.
     Weaver,
-    /// Locks on, then dives at the hero itself, and stays where it lands.
+    /// Locks on, then dives at the hero itself, ricochets off the edges of the
+    /// screen, and stays where it ends up.
     Stalker,
-    /// Leaves mines hanging in the air.
+    /// Clutters the upper half of the screen around it with mines.
     Sower,
     /// Slow orbs that split into rings of bolts.
     Splitter,
@@ -180,7 +181,7 @@ impl Shot {
                 self.at += across * (self.fuse as f32 * 0.13).cos() * 3.0;
             }
             ShotKind::Mine => {
-                self.velocity = self.velocity * 0.97;
+                self.velocity = self.velocity * MINE_DRAG;
                 if (target - self.at).len() < 55.0 {
                     self.fuse = self.fuse.min(25);
                 }
@@ -270,6 +271,8 @@ pub struct Ship {
     pub ward: Option<usize>,
     /// A Stalker that has left the formation, to rest wherever it lands.
     settled: bool,
+    /// The corners of a Stalker's latest dive, chosen when it locks on.
+    pub course: Vec<Vec2>,
 }
 
 impl Ship {
@@ -280,6 +283,19 @@ impl Ship {
             Dreadnought => 58.0,
             Overlord => 74.0,
             _ => 20.0,
+        }
+    }
+
+    /// The part that hurts the hero when he touches it: centre and radius.
+    /// Smaller than what his bullets hit. He can fly across the top of a boss,
+    /// so there it is only a spot low in the core, and nothing on the modules.
+    pub fn sting(&self) -> Option<(Vec2, f32)> {
+        if self.mount.is_some() {
+            None
+        } else if self.is_boss() {
+            Some((self.at + v(0.0, self.radius() * 0.4), self.radius() * 0.3))
+        } else {
+            Some((self.at, self.radius() * 0.8))
         }
     }
 
@@ -334,26 +350,30 @@ impl Ship {
         self.kind == Stalker && self.armed().is_some_and(|t| (95..130).contains(&(t % 250)))
     }
 
-    /// Where a Stalker's dive ends: always on the screen and above the ground.
-    pub fn landing(&self) -> Vec2 {
-        let direction = Vec2::from_angle(self.aim);
-        let room = |from: f32, direction: f32, low: f32, high: f32| {
-            let edge = if direction > 0.0 { high } else { low };
-            if direction.abs() < 1e-4 { f32::MAX } else { ((edge - from) / direction).max(0.0) }
-        };
-        let across = room(self.home.x, direction.x, 20.0, W - 20.0);
-        let down = room(self.home.y, direction.y, 40.0, FLOOR - 14.0);
-        self.home + direction * across.min(down).min(470.0)
+    /// Where a Stalker is and which way it flies after `distance` of its course.
+    fn on_course(&self, mut distance: f32) -> (Vec2, f32) {
+        let mut end = (self.at, self.aim);
+        for leg in self.course.windows(2) {
+            let along = leg[1] - leg[0];
+            let part = (distance / along.len()).min(1.0);
+            end = (leg[0] + along * part, along.angle());
+            distance -= along.len();
+            if distance <= 0.0 {
+                break;
+            }
+        }
+        end
     }
 
     /// `boss` is where the boss is, for its modules. `hold` stops it moving, but not turning.
     pub fn step(&mut self, target: Vec2, boss: Option<Vec2>, hold: bool) {
-        let was_diving = self.dive().is_some();
+        let was_winding_up = self.winding_up();
         self.age += 1;
         self.flash = self.flash.saturating_sub(1);
-        if self.winding_up() && !self.settled || was_diving && self.dive().is_none() {
+        if self.winding_up() && !was_winding_up {
             self.settled = true;
-            self.home = self.at;
+            let reach = ((target - self.at).len() * OVERSHOOT).max(SHORTEST_DIVE);
+            self.course = ricochet(self.at, self.aim, reach);
         }
         if self.age >= 0 && !self.locked() {
             if !hold {
@@ -378,8 +398,10 @@ impl Ship {
             return;
         }
         if self.settled {
-            let part = self.dive().unwrap_or(0.0);
-            self.at = self.home + (self.landing() - self.home) * (part * FRAC_PI_2).sin();
+            if let Some(part) = self.dive() {
+                let length: f32 = self.course.windows(2).map(|leg| (leg[1] - leg[0]).len()).sum();
+                (self.at, self.aim) = self.on_course(length * (part * FRAC_PI_2).sin());
+            }
             return;
         }
         let entering = (1.0 - self.age as f32 / 80.0).max(0.0);
@@ -441,11 +463,9 @@ impl Ship {
             Weaver if t % 110 < 24 && t.is_multiple_of(6) => {
                 shots.push(Shot { kind: ShotKind::Snake, ..Shot::bolt(muzzle, aim, speed) });
             }
-            Sower if t % 120 == 50 => {
-                for x in [-1.0, 1.0] {
-                    let velocity = v(x * (1.5 + (t % 7) as f32 * 0.6), 3.5 + (t % 5) as f32 * 1.1);
-                    shots.push(Shot { kind: ShotKind::Mine, at: muzzle, velocity, fuse: 420 });
-                }
+            Sower if t % 60 == 50 => {
+                let side = if t % 120 < 60 { -1.0 } else { 1.0 };
+                shots.push(mine(muzzle, side, t + self.id as u32 * 37));
             }
             Splitter if t % 160 == 60 => shots.push(orb(muzzle, aim)),
             Warden if t % 90 == 40 => fan(muzzle, FRAC_PI_2, speed * 0.8, 2 + more, shots),
@@ -464,6 +484,42 @@ const LASER_DONE: u32 = 100;
 /// of them never fire together, as each fires for only 40 frames.
 const CANNON_EVERY: u32 = 960;
 const RAGING_CANNON_EVERY: u32 = CANNON_EVERY / 2;
+
+/// How far a Stalker dives, compared to the distance to the hero.
+const OVERSHOOT: f32 = 1.2;
+const SHORTEST_DIVE: f32 = 120.0;
+
+/// The corners of a straight flight of `length` that bounces off the edges of
+/// the screen and the ground, including its start and end.
+fn ricochet(from: Vec2, aim: f32, mut length: f32) -> Vec<Vec2> {
+    let (low, high) = (v(20.0, 40.0), v(W - 20.0, FLOOR - 14.0));
+    let mut at = v(from.x.clamp(low.x, high.x), from.y.clamp(low.y, high.y));
+    let mut direction = Vec2::from_angle(aim);
+    let mut corners = vec![at];
+    // Distance to the edge that lies ahead.
+    let room = |at: f32, direction: f32, low: f32, high: f32| {
+        let edge = if direction > 0.0 { high } else { low };
+        if direction.abs() < 1e-4 { f32::MAX } else { ((edge - at) / direction).max(0.0) }
+    };
+    while length > 0.0 {
+        let across = room(at.x, direction.x, low.x, high.x);
+        let down = room(at.y, direction.y, low.y, high.y);
+        let leg = across.min(down).min(length);
+        at += direction * leg;
+        length -= leg;
+        // Already at an edge when setting off: no leg, just the bounce.
+        if leg > 0.01 {
+            corners.push(at);
+        }
+        if across <= leg {
+            direction.x = -direction.x;
+        }
+        if down <= leg {
+            direction.y = -direction.y;
+        }
+    }
+    corners
+}
 
 /// Decides which ships the Wardens protect.
 pub fn assign_shields(ships: &mut [Ship]) {
@@ -525,6 +581,21 @@ fn grenade(at: Vec2, target: Vec2) -> Shot {
     Shot { kind: ShotKind::Grenade, at, velocity: v(vx, -TOSS), fuse: 600 }
 }
 
+const MINE_DRAG: f32 = 0.97;
+
+/// Thrown to the left (`side` -1.0) or right (1.0), near or far, but never to
+/// below the middle of the screen. The same `seed` always gives the same throw.
+fn mine(at: Vec2, side: f32, seed: u32) -> Shot {
+    // Looks random, 0.0..1.0.
+    let random = |n: f32| ((seed as f32 + side * 0.3) * n).sin() * 0.5 + 0.5;
+    let distance = 40.0 + 130.0 * random(1.7);
+    let to = at + v(side * distance, 0.0).rotated((random(2.9) - 0.3) * 2.0 * side);
+    let to = v(to.x.clamp(20.0, W - 20.0), to.y.clamp(35.0, H / 2.0 - 5.0));
+    // Drag brings it to rest exactly there.
+    let velocity = (to - at) * ((1.0 - MINE_DRAG) / MINE_DRAG);
+    Shot { kind: ShotKind::Mine, at, velocity, fuse: 600 }
+}
+
 fn missile(at: Vec2, vx: f32) -> Shot {
     Shot { kind: ShotKind::Missile, at, velocity: v(vx, -0.5), fuse: 300 }
 }
@@ -574,7 +645,7 @@ pub fn spawn(wave: u32) -> Vec<Ship> {
         let at = v(-300.0, -300.0);
         Ship {
             kind, at, hp, max_hp: hp, age: -(delay as i32) * 25, flash: 0, home, sway: delay as f32,
-            aim: FRAC_PI_2, mount: None, dents: 0, rage: false, cannons: vec![], next_cannon: 0, next_in: 240, ward: None, settled: false, id: 0,
+            aim: FRAC_PI_2, mount: None, dents: 0, rage: false, cannons: vec![], next_cannon: 0, next_in: 240, ward: None, settled: false, course: vec![], id: 0,
         }
     };
 

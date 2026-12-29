@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 /// Major and minor version from Cargo.toml. Raise the minor version whenever
 /// scores stop being comparable; the patch number does not matter here.
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
-/// Entries kept for each version.
+/// Entries on a list. Every player's own best ones are kept, for each version.
 pub const TOP: usize = 10;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,13 +51,25 @@ impl Scores {
         Scores { entries, path }
     }
 
-    /// Best first.
-    pub fn list(&self, version: &str) -> Vec<&Entry> {
-        self.entries.iter().filter(|e| e.version == version).collect()
+    /// The best scores of everyone, or of one player, best first.
+    pub fn list(&self, version: &str, player: Option<&str>) -> Vec<&Entry> {
+        let wanted = |e: &&Entry| e.version == version && player.is_none_or(|name| e.name == name);
+        self.entries.iter().filter(wanted).take(TOP).collect()
+    }
+
+    /// Everyone with a score, best player first.
+    pub fn players(&self, version: &str) -> Vec<&str> {
+        let mut names: Vec<&str> = vec![];
+        for e in self.entries.iter().filter(|e| e.version == version) {
+            if !names.contains(&e.name.as_str()) {
+                names.push(&e.name);
+            }
+        }
+        names
     }
 
     pub fn best(&self) -> u32 {
-        self.list(VERSION).first().map_or(0, |e| e.score)
+        self.list(VERSION, None).first().map_or(0, |e| e.score)
     }
 
     /// The current version, then the others that have scores, newest first.
@@ -70,28 +82,32 @@ impl Scores {
         others
     }
 
-    /// Whether a score makes it onto the list of the current version.
-    pub fn qualifies(&self, score: u32) -> bool {
-        let list = self.list(VERSION);
+    /// Whether a score makes it onto everyone's list of the current version.
+    pub fn is_high(&self, score: u32) -> bool {
+        let list = self.list(VERSION, None);
         score > 0 && (list.len() < TOP || list.last().is_some_and(|last| score > last.score))
     }
 
-    /// Adds a score and saves. Returns its position on the list, from 0.
-    pub fn add(&mut self, name: &str, score: u32, reached: String) -> usize {
+    /// Adds a score and saves. Returns its position, from 0, among everyone's
+    /// scores and among the player's own.
+    pub fn add(&mut self, name: &str, score: u32, reached: String) -> (usize, usize) {
         // Below equal scores: whoever was first stays ahead.
-        let rank = self.list(VERSION).iter().filter(|e| e.score >= score).count();
+        let ahead = |e: &&Entry| e.version == VERSION && e.score >= score;
+        let rank = self.entries.iter().filter(ahead).count();
+        let own_rank = self.entries.iter().filter(ahead).filter(|e| e.name == name).count();
         self.entries.push(Entry { version: VERSION.into(), name: name.into(), score, reached });
         // Stable, so equal scores keep their order.
         self.entries.sort_by_key(|e| std::cmp::Reverse(e.score));
         let mut kept = 0;
         self.entries.retain(|e| {
-            kept += (e.version == VERSION) as usize;
-            e.version != VERSION || kept <= TOP
+            let same = e.version == VERSION && e.name == name;
+            kept += same as usize;
+            !same || kept <= TOP
         });
         if let Err(e) = self.save() {
             println!("cannot save scores: {e}");
         }
-        rank
+        (rank, own_rank)
     }
 
     /// Writes a new file, then swaps it in, so that losing power halfway cannot
@@ -132,16 +148,33 @@ mod tests {
     fn keeps_the_best_and_survives_a_restart() {
         let path = temporary("best");
         let mut s = Scores::load_from(&path);
-        assert!(s.qualifies(1) && !s.qualifies(0));
+        assert!(s.is_high(1) && !s.is_high(0));
         for i in 1..=12 {
             s.add("ABC", i * 100, i.to_string());
         }
-        assert_eq!(s.add("NEW", 1000, "7".into()), 3, "below the equal score");
+        assert_eq!(s.add("NEW", 1000, "7".into()), (3, 0), "below the equal score");
         let s = Scores::load_from(&path);
-        let scores: Vec<u32> = s.list(VERSION).iter().map(|e| e.score).collect();
+        let scores: Vec<u32> = s.list(VERSION, None).iter().map(|e| e.score).collect();
         assert_eq!(scores, [1200, 1100, 1000, 1000, 900, 800, 700, 600, 500, 400]);
-        assert_eq!((s.list(VERSION)[3].name.as_str(), s.best()), ("NEW", 1200));
-        assert!(!s.qualifies(400) && s.qualifies(401));
+        assert_eq!((s.list(VERSION, None)[3].name.as_str(), s.best()), ("NEW", 1200));
+        assert!(!s.is_high(400) && s.is_high(401));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn every_player_keeps_a_list() {
+        let path = temporary("players");
+        let mut s = Scores::load_from(&path);
+        for i in 1..=15 {
+            s.add("PRO", 1000 + i, "20".into());
+        }
+        assert_eq!(s.add("NEW", 50, "2".into()), (10, 0), "not a high score, but kept");
+        assert_eq!(s.add("NEW", 40, "2".into()), (11, 1));
+        let s = Scores::load_from(&path);
+        assert_eq!(s.players(VERSION), ["PRO", "NEW"]);
+        assert!(s.list(VERSION, None).iter().all(|e| e.name == "PRO"));
+        assert_eq!(s.list(VERSION, Some("PRO")).len(), TOP);
+        assert_eq!(s.list(VERSION, Some("NEW")).iter().map(|e| e.score).collect::<Vec<_>>(), [50, 40]);
         fs::remove_file(path).unwrap();
     }
 
@@ -150,11 +183,11 @@ mod tests {
         let path = temporary("versions");
         fs::write(&path, "0.0\tOLD\t999999\tWON\nrubbish\n0.10\tTEN\t5\t1\n0.0\tTWO\tx\t1\n").unwrap();
         let mut s = Scores::load_from(&path);
-        assert!(s.qualifies(10), "old scores do not count");
-        assert_eq!(s.add("ME", 10, "1".into()), 0);
+        assert!(s.is_high(10), "old scores do not count");
+        assert_eq!(s.add("ME", 10, "1".into()), (0, 0));
         assert_eq!(s.versions(), [VERSION, "0.10", "0.0"]);
         let s = Scores::load_from(&path);
-        assert_eq!((s.list("0.0")[0].score, s.list(VERSION)[0].score), (999_999, 10));
+        assert_eq!((s.list("0.0", None)[0].score, s.list(VERSION, None)[0].score), (999_999, 10));
         fs::remove_file(path).unwrap();
     }
 

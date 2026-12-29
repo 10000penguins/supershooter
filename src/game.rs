@@ -239,7 +239,7 @@ impl Game {
         // The boss comes first in the list, so its modules follow without delay.
         let mut boss = None;
         for ship in &mut ships {
-            let (rays_before, dive_before) = (ship.rays(), ship.dive());
+            let (rays_before, dive_before, aim_before) = (ship.rays(), ship.dive(), ship.aim);
             ship.step(self.hero.joints[NECK], boss, hold && ship.is_boss());
             if ship.is_boss() {
                 boss = Some(ship.at);
@@ -253,8 +253,14 @@ impl Game {
             if !alive {
                 continue;
             }
-            if ship.dive().is_some() && dive_before.is_none() {
-                self.sound(Sfx::Missile);
+            match (dive_before, ship.dive()) {
+                (None, Some(_)) => self.sound(Sfx::Missile),
+                // It only turns in flight when it hits an edge.
+                (Some(_), Some(_)) if ship.aim != aim_before => {
+                    self.sound(Sfx::Ricochet);
+                    self.burst(ship.at, 10, 0xffa030);
+                }
+                _ => {}
             }
             let rays = ship.rays();
             for (ray, before) in rays.iter().zip(rays_before) {
@@ -292,8 +298,10 @@ impl Game {
                     _ => {}
                 }
             }
-            if let Some(joint) = self.hero.touched_by(ship.at, ship.radius() * 0.8) {
-                self.hurt(12, joint, (hero - ship.at).unit() * 6.0);
+            if let Some((at, radius)) = ship.sting()
+                && let Some(joint) = self.hero.touched_by(at, radius)
+            {
+                self.hurt(12, joint, (hero - at).unit() * 6.0);
             }
         }
         aliens::assign_shields(&mut ships);
@@ -598,27 +606,41 @@ mod tests {
     }
 
     #[test]
-    fn stalkers_stay_where_they_land() {
+    fn stalkers_overshoot_ricochet_and_stay_where_they_land() {
         let mut ship = aliens::spawn(14).into_iter().find(|s| s.kind == Kind::Stalker).unwrap();
-        let heroes = [v(100.0, 440.0), v(600.0, 440.0), v(300.0, 100.0)];
-        let mut start = v(0.0, 0.0);
-        for hero in heroes {
+        let mut bounces = 0;
+        for i in 0..40 {
+            let hero = v(25.0 + (i * 197 % 590) as f32, 100.0 + (i * 131 % 350) as f32);
+            while !ship.winding_up() {
+                ship.step(hero, None, false);
+            }
+            let (start, goal) = (ship.at, *ship.course.last().unwrap());
+            let length: f32 = ship.course.windows(2).map(|leg| (leg[1] - leg[0]).len()).sum();
+            assert!((length - ((hero - start).len() * 1.2).max(120.0)).abs() < 1.0, "{length}");
             while ship.dive().is_none() {
-                start = ship.at;
-                ship.step(hero, None, false);
+                // Running away now does not help it aim.
+                ship.step(v(300.0, 200.0), None, false);
+                assert!((ship.at - start).len() < 1.0);
             }
-            let goal = ship.landing();
+            let mut nearest = f32::MAX;
             while ship.dive().is_some() {
+                let (at, aim) = (ship.at, ship.aim);
                 ship.step(hero, None, false);
+                nearest = nearest.min(hero.distance_to_segment(at, ship.at));
+                bounces += (ship.dive().is_some() && ship.aim != aim) as u32;
+                assert!((ship.at - at).len() < 25.0, "no jumps");
+                assert!((19.9..=W - 19.9).contains(&ship.at.x) && (39.9..FLOOR).contains(&ship.at.y));
             }
-            assert!((ship.at - goal).len() < 2.0 && (goal - start).len() > 100.0);
-            assert!((20.0..=W - 20.0).contains(&ship.at.x) && (39.0..FLOOR).contains(&ship.at.y));
+            assert!(nearest < 30.0, "missed by {nearest}");
+            assert!((ship.at - goal).len() < 2.0);
             let landed = ship.at;
-            for _ in 0..140 {
+            // Then there is still time to turn to the next target.
+            for _ in 0..60 {
                 ship.step(hero, None, false);
                 assert!((ship.at - landed).len() < 0.01, "rests");
             }
         }
+        assert!(bounces > 10, "only {bounces} bounces");
     }
 
     /// A boss wave with everything in position.
@@ -653,6 +675,29 @@ mod tests {
             g.ships.retain(|s| s.mount.is_none());
             g.step(Input::default());
             assert!(g.ships[0].rage);
+        }
+    }
+
+    #[test]
+    fn hero_can_fly_over_a_boss_but_not_into_its_core() {
+        for wave in (5..=LAST_WAVE).step_by(5) {
+            let mut g = boss_fight(wave);
+            let mut hero = Ragdoll::new(v(30.0, 70.0));
+            let mut over = 0;
+            for t in 0..1200 {
+                let dx = if t / 120 % 2 == 0 { 1.0 } else { -1.0 };
+                hero.step(v(dx, -1.0), false, false);
+                g.step_ships(false);
+                over += ((hero.joints[NECK] - g.ships[0].at).len() < g.ships[0].radius()) as u32;
+                for (at, radius) in g.ships.iter().filter_map(Ship::sting) {
+                    assert!(hero.touched_by(at, radius).is_none(), "wave {wave}, frame {t}");
+                }
+            }
+            assert!(over > 20, "wave {wave}: did cross it");
+            g.hero = Ragdoll::new(g.ships[0].at + v(0.0, g.ships[0].radius() * 0.4));
+            (g.safe, g.health) = (0, MAX_HEALTH);
+            g.step_ships(true);
+            assert!(g.health < MAX_HEALTH);
         }
     }
 
@@ -763,6 +808,31 @@ mod tests {
     }
 
     #[test]
+    fn mines_scatter_but_stay_in_the_upper_half() {
+        for wave in [16, 23, 25] {
+            let mut ship = aliens::spawn(wave).into_iter().find(|s| s.kind == Kind::Sower).unwrap();
+            let hero = v(320.0, 440.0);
+            let (mut shots, mut distances) = (vec![], vec![]);
+            for _ in 0..6000 {
+                let boss = Some(v(320.0, 130.0));
+                ship.step(hero, boss, false);
+                ship.fire(hero, 0.5, &mut shots);
+                let thrown = ship.at;
+                for mut mine in shots.drain(..) {
+                    for _ in 0..400 {
+                        mine.step(hero);
+                    }
+                    assert!(mine.at.y <= H / 2.0 && (15.0..W - 15.0).contains(&mine.at.x), "{:?}", mine.at);
+                    distances.push((mine.at - thrown).len());
+                }
+            }
+            distances.sort_by(f32::total_cmp);
+            println!("wave {wave}: mines land {distances:.0?} px away");
+            assert!(distances[distances.len() / 5] < 90.0 && distances[distances.len() * 4 / 5] > 120.0);
+        }
+    }
+
+    #[test]
     fn hits_cost_points_but_never_below_zero() {
         let mut g = Game::new();
         g.score = 100;
@@ -800,6 +870,14 @@ mod tests {
                 g.step(bot(&g, false));
                 listen(&g);
             }
+        }
+        // Lying on the ground makes Stalkers hit it.
+        let mut g = Game::at_wave(14);
+        for _ in 0..600 {
+            g.health = MAX_HEALTH;
+            g.step(Input { dy: 1.0, ..Default::default() });
+            g.bullets.clear();
+            listen(&g);
         }
         let mut g = Game::at_wave(2);
         while g.state == State::Playing {

@@ -10,7 +10,7 @@ Beat 30 waves to win. There are 12 kinds of alien ship, each with its own weapon
 and every fifth wave brings a boss with smaller weapons as modules and big
 lasers: one on the first boss, one more on each after it. A shield protects the boss from most damage until
 you have shot them all off; then its lasers fire twice as often. Kills earn points, getting hit costs
-some, and the ten best scores are kept.
+some, and every player's ten best scores are kept.
 
 | Handheld | Keyboard | Action |
 |---|---|---|
@@ -50,8 +50,8 @@ Sound needs `aplay`, which the handheld has. On Ubuntu or WSL:
 
 Scores are kept in `scores.txt` next to the program (on the card:
 `Roms/APPS/supershooter/scores.txt`), and deploying leaves them alone. Each
-major.minor version in `Cargo.toml` has its own list; left and right page through
-them. **After changing the balance, raise the minor version**, so that new scores
+major.minor version in `Cargo.toml` has its own lists; left and right page through
+the versions, up and down through everyone's scores and each player's own ten best. **After changing the balance, raise the minor version**, so that new scores
 only compete with scores from the same rules.
 
 ## Code

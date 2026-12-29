@@ -5,7 +5,7 @@ use crate::app::{App, MENU, OVER_FRAMES, Screen};
 use crate::canvas::Canvas;
 use crate::game::{FLOOR, Game, H, MAX_HEALTH, SHIELD_GAP, State, W};
 use crate::ragdoll::{BONES, HANDS, HEAD, HEAD_RADIUS, NECK, SIZE};
-use crate::scores::{TOP, VERSION};
+use crate::scores::VERSION;
 use crate::vec2::{Vec2, v};
 
 const SKY: u32 = 0x0b1220;
@@ -39,7 +39,8 @@ pub fn draw_app(c: &mut Canvas, app: &App) {
         Screen::Entry { cursor } => {
             world(c, &app.game);
             c.tint(0x000000, 170);
-            c.text("NEW HIGH SCORE!", middle, 70.0, 7.0, 0.5, GOLD);
+            let title = if app.scores.is_high(app.game.score) { "NEW HIGH SCORE!" } else { "SAVE YOUR SCORE" };
+            c.text(title, middle, 70.0, 7.0, 0.5, GOLD);
             c.text(&app.game.score.to_string(), middle, 125.0, 8.0, 0.5, WHITE);
             for (i, &letter) in app.name.iter().enumerate() {
                 let x = middle + (i as f32 - 1.0) * 80.0;
@@ -51,26 +52,30 @@ pub fn draw_app(c: &mut Canvas, app: &App) {
                 }
             }
             c.text("UP DOWN: LETTER   LEFT RIGHT: MOVE", middle, 350.0, 3.0, 0.5, GREY);
-            c.text("START: SAVE", middle, 375.0, 3.0, 0.5, GREY);
+            c.text("START: SAVE   B: DO NOT SAVE", middle, 375.0, 3.0, 0.5, GREY);
         }
-        Screen::Scores { page, new } => {
+        Screen::Scores { page, player, new } => {
             sky(c);
             c.text("HIGH SCORES", middle, 28.0, 8.0, 0.5, GOLD);
             let version = app.version(*page);
-            let line = if app.scores.versions().len() > 1 {
-                format!("< VERSION {version} >")
-            } else {
-                format!("VERSION {version}")
+            let several = app.scores.versions().len() > 1;
+            let name = app.player(*page, *player);
+            let players = app.scores.players(&version).len();
+            let left = if several { format!("< VERSION {version} >") } else { format!("VERSION {version}") };
+            let right = match name {
+                Some(name) => format!("{name}   {player} OF {players}"),
+                None => "ALL PLAYERS".into(),
             };
-            c.text(&line, middle, 82.0, 4.0, 0.5, GLOVE);
+            c.text(&left, 180.0, 82.0, 4.0, 0.5, GLOVE);
+            c.text(&right, 460.0, 82.0, 4.0, 0.5, GLOVE);
             let row = |c: &mut Canvas, y, scale, color, cells: [&str; 4]| {
                 for (cell, (x, align)) in cells.iter().zip([(110.0, 1.0), (140.0, 0.0), (400.0, 1.0), (540.0, 1.0)]) {
                     c.text(cell, x, y, scale, align, color);
                 }
             };
             row(c, 118.0, 3.0, GREY, ["", "NAME", "SCORE", "WAVE"]);
-            let list = app.scores.list(&version);
-            for (i, e) in list.iter().enumerate().take(TOP) {
+            let list = app.scores.list(&version, name);
+            for (i, e) in list.iter().enumerate() {
                 let is_new = *new == Some(i);
                 let color = if is_new && blink { GLOVE } else if i == 0 { GOLD } else { WHITE };
                 let cells = [&(i + 1).to_string(), &e.name, &e.score.to_string(), &e.reached];
@@ -79,7 +84,9 @@ pub fn draw_app(c: &mut Canvas, app: &App) {
             if list.is_empty() {
                 c.text("NO SCORES YET", middle, 240.0, 5.0, 0.5, GREY);
             }
-            c.text("A OR B: BACK", middle, H - 15.0, 2.0, 0.5, GREY);
+            let versions = if several { "LEFT RIGHT: VERSION   " } else { "" };
+            let help = format!("UP DOWN: PLAYER   {versions}A OR B: BACK");
+            c.text(&help, middle, H - 17.0, 3.0, 0.5, GREY);
         }
     }
 }
@@ -108,7 +115,9 @@ fn world(c: &mut Canvas, g: &Game) {
             beam(c, &ray, g.frame);
         }
         if s.winding_up() && (g.frame / 4).is_multiple_of(2) {
-            c.beam(s.at, s.landing(), 2.0, 0xffa030);
+            for leg in s.course.windows(2) {
+                c.beam(leg[0], leg[1], 2.0, 0xffa030);
+            }
         }
     }
     let boss = g.ships.iter().find(|s| s.is_boss()).map(|s| s.at);

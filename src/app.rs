@@ -3,7 +3,7 @@
 use crate::audio::Sfx;
 use crate::game::{Game, Input, State};
 use crate::platform::Controls;
-use crate::scores::{Scores, VERSION};
+use crate::scores::{Scores, TOP, VERSION};
 use crate::vec2::v;
 
 pub const MENU: [&str; 3] = ["PLAY", "HIGH SCORES", "QUIT"];
@@ -16,8 +16,9 @@ pub enum Screen {
     Title { item: usize },
     Playing,
     Entry { cursor: usize },
-    /// `page` counts versions; `new` is the line to highlight.
-    Scores { page: usize, new: Option<usize> },
+    /// `page` counts versions. `player` 0 is everyone, then come the players
+    /// of that version. `new` is the line to highlight.
+    Scores { page: usize, player: usize, new: Option<usize> },
 }
 
 pub struct App {
@@ -99,7 +100,7 @@ impl App {
                 if p.confirm {
                     match *item {
                         0 => self.play(),
-                        1 => self.screen = Screen::Scores { page: 0, new: None },
+                        1 => self.screen = Screen::Scores { page: 0, player: 0, new: None },
                         _ => self.quit = true,
                     }
                 }
@@ -113,15 +114,17 @@ impl App {
                 });
                 self.sounds.append(&mut self.game.sounds);
                 if give_up || (over && p.confirm) {
-                    if self.scores.qualifies(self.game.score) {
+                    if self.game.score > 0 {
                         self.screen = Screen::Entry { cursor: 0 };
                     } else if give_up {
                         self.title();
                     } else {
-                        self.screen = Screen::Scores { page: 0, new: None };
+                        self.screen = Screen::Scores { page: 0, player: 0, new: None };
                     }
                 }
             }
+            // B on the first letter: do not save.
+            Screen::Entry { cursor: 0 } if p.back => self.title(),
             Screen::Entry { cursor } => {
                 let letter = &mut self.name[*cursor];
                 let at = LETTERS.iter().position(|l| l == letter).unwrap_or(0) as i32;
@@ -132,17 +135,30 @@ impl App {
                 if done {
                     let reached = if self.game.state == State::Won { "WON".into() } else { self.game.wave.to_string() };
                     let name = String::from_utf8_lossy(&self.name).into_owned();
-                    let rank = self.scores.add(&name, self.game.score, reached);
-                    self.screen = Screen::Scores { page: 0, new: Some(rank) };
+                    let (rank, own_rank) = self.scores.add(&name, self.game.score, reached);
+                    // Show it among everyone's scores, or else among the player's own.
+                    let own = self.scores.players(VERSION).iter().position(|&n| n == name).map_or(0, |i| i + 1);
+                    let (player, new) = if rank < TOP { (0, rank) } else { (own, own_rank) };
+                    self.screen = Screen::Scores { page: 0, player, new: Some(new) };
                 }
             }
-            Screen::Scores { page, new } => {
-                let pages = self.scores.versions().len();
-                click = p.confirm || p.back || (p.x != 0 && pages > 1);
-                *page = (*page as i32 + p.x).rem_euclid(pages as i32) as usize;
-                if *page != 0 {
+            Screen::Scores { page, player, new } => {
+                let versions = self.scores.versions();
+                let before = (*page, *player);
+                let mut players = self.scores.players(&versions[*page]);
+                if p.x != 0 {
+                    *page = (*page as i32 + p.x).rem_euclid(versions.len() as i32) as usize;
+                    // Stay with the same player, if they played that version too.
+                    let name = player.checked_sub(1).map(|i| players[i]);
+                    players = self.scores.players(&versions[*page]);
+                    *player = players.iter().position(|&n| Some(n) == name).map_or(0, |i| i + 1);
+                }
+                *player = (*player as i32 + p.y).rem_euclid(players.len() as i32 + 1) as usize;
+                let moved = (*page, *player) != before;
+                if moved {
                     *new = None;
                 }
+                click = p.confirm || p.back || moved;
                 if p.confirm || p.back {
                     self.title();
                 }
@@ -183,6 +199,11 @@ impl App {
     /// Title of the page of the score board that is showing.
     pub fn version(&self, page: usize) -> String {
         self.scores.versions().get(page).cloned().unwrap_or_else(|| VERSION.into())
+    }
+
+    /// Whose scores are showing; `None` means everyone's.
+    pub fn player(&self, page: usize, player: usize) -> Option<&str> {
+        self.scores.players(&self.version(page)).get(player.checked_sub(1)?).copied()
     }
 }
 
@@ -245,8 +266,8 @@ mod tests {
         press(&mut a, UP); // 9
         press(&mut a, RIGHT);
         press(&mut a, A);
-        assert!(matches!(a.screen, Screen::Scores { page: 0, new: Some(0) }));
-        let e = a.scores.list(VERSION)[0].clone();
+        assert!(matches!(a.screen, Screen::Scores { page: 0, player: 0, new: Some(0) }));
+        let e = a.scores.list(VERSION, None)[0].clone();
         assert_eq!((e.name.as_str(), e.score, e.reached.as_str()), ("B9A", 1234, "1"));
         press(&mut a, B);
         assert!(matches!(a.screen, Screen::Title { .. }) && a.game.demo);
@@ -256,6 +277,43 @@ mod tests {
         assert_eq!((a.game.best, &a.name), (1234, b"B9A"));
         lose_with(&mut a, 0);
         assert!(matches!(a.screen, Screen::Scores { new: None, .. }), "zero points: no entry");
+    }
+
+    #[test]
+    fn score_board_cycles_through_every_player() {
+        let mut a = app("players");
+        for i in 1..=10 {
+            a.scores.add("PRO", 1000 * i, "9".into());
+        }
+        a.scores.add("TWO", 500, "4".into());
+        // A score outside the top ten is saved too, and shown on the player's own page.
+        a.name = *b"NEW";
+        press(&mut a, A);
+        lose_with(&mut a, 70);
+        press(&mut a, START);
+        assert!(matches!(a.screen, Screen::Scores { page: 0, player: 3, new: Some(0) }));
+        let shown = |a: &App| match a.screen {
+            Screen::Scores { page, player, .. } => a.player(page, player).map(str::to_string),
+            _ => panic!(),
+        };
+        let mut seen = vec![];
+        for _ in 0..5 {
+            seen.push(shown(&a));
+            press(&mut a, DOWN);
+        }
+        let name = |n: &str| Some(n.to_string());
+        assert_eq!(seen, [name("NEW"), None, name("PRO"), name("TWO"), name("NEW")]);
+        press(&mut a, UP);
+        assert_eq!(shown(&a), name("NEW"));
+        press(&mut a, RIGHT);
+        assert_eq!(shown(&a), name("NEW"), "there is only one version");
+        press(&mut a, B);
+
+        press(&mut a, START);
+        lose_with(&mut a, 60);
+        press(&mut a, B);
+        assert!(matches!(a.screen, Screen::Title { .. }), "not saved");
+        assert_eq!(a.scores.list(VERSION, Some("NEW")).len(), 1);
     }
 
     #[test]

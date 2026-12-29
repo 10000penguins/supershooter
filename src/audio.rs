@@ -27,6 +27,7 @@ pub enum Sfx {
     AlienShot,
     Missile,
     BombBurst,
+    Ricochet,
     LaserWarning,
     Laser,
     Tractor,
@@ -37,8 +38,8 @@ pub enum Sfx {
 }
 use Sfx::*;
 
-pub const ALL: [Sfx; 14] = [
-    Explode, BossExplode, Hurt, GameOver, AlienShot, Missile, BombBurst, LaserWarning, Laser,
+pub const ALL: [Sfx; 15] = [
+    Explode, BossExplode, Hurt, GameOver, AlienShot, Missile, BombBurst, Ricochet, LaserWarning, Laser,
     Tractor, WaveStart, WaveClear, Pause, Win,
 ];
 
@@ -69,6 +70,7 @@ fn notes(sfx: Sfx) -> &'static [Note] {
         AlienShot => &[(Sine, 0.09, 750.0, 350.0, 0.22)],
         Missile => &[(Noise, 0.3, 1500.0, 6000.0, 0.25)],
         BombBurst => &[(Noise, 0.28, 3000.0, 300.0, 0.5)],
+        Ricochet => &[(Square, 0.03, 1900.0, 1500.0, 0.25), (Sine, 0.16, 1700.0, 700.0, 0.3)],
         LaserWarning => &[(Sine, 0.09, 1250.0, 1250.0, 0.25), (Sine, 0.09, 1250.0, 1250.0, 0.25)],
         Laser => &[(Saw, 0.6, 330.0, 240.0, 0.4)],
         Tractor => &[(Sine, 0.5, 300.0, 620.0, 0.25), (Sine, 0.5, 300.0, 620.0, 0.25)],
